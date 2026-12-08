@@ -360,7 +360,7 @@ class _MSAuthMiddleware(BaseHTTPMiddleware):
             if path.startswith("/api/"):
                 return JSONResponse(status_code=401, content={"detail": "Not authenticated"})
             response = RedirectResponse(url="/login", status_code=302)
-            if path in {"/marketing-projects", "/dealer-workspace"}:
+            if path in {"/marketing-projects", "/dealer-workspace", "/send-notices"}:
                 destination = path + ("?" + request.url.query if request.url.query else "")
                 response.set_cookie("marketing_return", _signer.dumps(destination, salt="marketing-return"),
                                     max_age=1800, httponly=True, samesite="lax", secure=True)
@@ -373,6 +373,22 @@ class _MSAuthMiddleware(BaseHTTPMiddleware):
 # headers are still applied before the 401/redirect response is returned.
 app.add_middleware(_MSAuthMiddleware)
 
+import notice_sender as _notice_sender
+
+
+def _notice_auth_ready():
+    return bool(_AZ_CLIENT_ID and len(_SESSION_SECRET) >= 32
+                and _AZ_TENANT_ID not in {"common", "organizations", "consumers"})
+
+
+def _require_notices(request: _Request):
+    email = _get_session_email(request) if _notice_auth_ready() else None
+    if not _notice_sender.allowed(email):
+        raise HTTPException(403, "Notice access is restricted.")
+    return email
+
+
+app.include_router(_notice_sender.router(_require_notices))
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
 
@@ -445,7 +461,7 @@ async def auth_callback(
     destination = "/search"
     try:
         saved = _signer.loads(request.cookies.get("marketing_return", ""), salt="marketing-return", max_age=1800)
-        if any(saved == route or saved.startswith(route + "?") for route in ("/marketing-projects", "/dealer-workspace")):
+        if any(saved == route or saved.startswith(route + "?") for route in ("/marketing-projects", "/dealer-workspace", "/send-notices")):
             destination = saved
     except (BadSignature, SignatureExpired):
         pass
@@ -498,6 +514,8 @@ async def _startup():
     asyncio.create_task(_license_deactivation_loop())  # daily license-expiration tagging; never replay immediately after deploy
     _load_schedules_from_disk()
     _scheduler.start()
+    if _notice_auth_ready():
+        asyncio.create_task(_notice_sender.worker())
     print(f"[scheduler] Started with {len(_schedules)} job(s)")
 
 async def _keep_alive() -> None:
@@ -5494,7 +5512,8 @@ async def get_me(request: _Request):
         group = "account_management"   # default — everyone sees basic reports
     is_admin     = group == "admin"
     is_apps_user = True
-    return {"email": email or "anonymous", "is_admin": bool(is_admin), "is_apps_user": bool(is_apps_user), "group": group}
+    return {"email": email or "anonymous", "is_admin": bool(is_admin), "is_apps_user": bool(is_apps_user), "group": group,
+            "can_send_notices": _notice_auth_ready() and _notice_sender.allowed(email)}
 
 
 @app.get("/api/admin/schedules")
