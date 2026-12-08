@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">
+<title>Send Notices | Microf Search</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eef3ef;color:#182d24;font:16px/1.45 system-ui,sans-serif}header{background:#15332a;padding:16px max(24px,calc((100% - 1080px)/2))}header a{color:#fff;font-weight:700;text-decoration:none}main{max-width:1128px;margin:auto;padding:36px 24px}h1{font-size:clamp(36px,6vw,56px);letter-spacing:-.06em;margin:0}h2{font-size:22px;margin:0 0 12px}p{margin:8px 0 14px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin-top:20px}.card{padding:22px;background:#fff;border:1px solid #d5e1d8;border-radius:12px}.wide{grid-column:1/-1}label{display:block;font-weight:650;margin:12px 0 5px}input,select,button{font:inherit}input[type=file],select{width:100%;border:1px solid #a4bcb0;border-radius:6px;padding:8px;background:#fff;color:inherit}button,.download{display:inline-block;background:#146346;color:white;border:0;border-radius:6px;padding:8px 12px;font-weight:650;text-decoration:none;margin-top:12px;cursor:pointer}button:disabled{opacity:.55;cursor:default}.hint{font-size:14px;color:#425b4d}.preview{white-space:pre-wrap;overflow-wrap:anywhere;background:#edf5f0;padding:12px;min-height:80px;border-radius:6px}#status[data-error]{color:#a3222d}.scroll{overflow:auto;max-height:440px}table{border-collapse:collapse;width:100%;font-size:14px}th,td{text-align:left;border-bottom:1px solid #d5e1d8;padding:8px;overflow-wrap:anywhere}th{background:#edf5f0;position:sticky;top:0}#metrics{font-weight:650;margin-top:12px}:focus-visible{outline:3px solid #1a78bc;outline-offset:3px}[hidden]{display:none!important}@media(max-width:720px){.grid{grid-template-columns:1fr}}
+</style>
+<script defer src="/static/js/send-notices.js"></script>
+</head>
+<body>
+<header><a href="/search#admin">Microf Search</a></header>
+<main><h1>Send Notices</h1>
+<p role="status" id="status">Loading notice settings…</p>
+<div class="grid">
+<section class="card"><h2>New batch</h2>
+<form id="upload">
+<label for="template">Notice template</label><select id="template" name="template_key" required></select>
+<label for="file">Final recipient CSV</label><input id="file" name="file" type="file" accept=".csv,text/csv" required>
+<p class="hint">Include an email column. The first_name column is optional. Each valid row is queued for delivery, including repeated addresses. Up to 5,000 rows per batch.</p>
+<button id="send" type="submit" disabled>Upload and send</button>
+</form></section>
+<section class="card"><h2>Template preview</h2><p class="hint">Uses a sample first name.</p><p id="preview" class="preview">Choose a notice template.</p></section>
+<section class="card wide"><h2>Delivery reports</h2>
+<label for="batches">Batch</label><select id="batches"><option value="">Select a batch</option></select>
+<p class="hint">Delivery means the receiving mail server accepted the message. Rates use provider-accepted messages as the denominator.</p>
+<p id="metrics" role="status"></p><a class="download" id="download" hidden>Download report CSV</a>
+<div class="scroll"><table><thead><tr><th scope="col">CSV row</th><th scope="col">Email address</th><th scope="col">Outcome</th></tr></thead><tbody id="report"></tbody></table></div>
+</section>
+</div></main>
+</body></html>
