@@ -8489,15 +8489,20 @@ def _license_contact_ref(contact_id: str) -> str:
 
 
 async def _contact_tag_state(contact_id: str, tag_id: str) -> str:
-    """Return present/absent/read_failed after checking every tag page."""
+    """Read the complete, non-paginated per-contact association list once."""
     try:
-        tags = await ac_get_all(f"contacts/{contact_id}/contactTags", "contactTags", {})
-        return "present" if any(str(t.get("tag")) == str(tag_id) for t in tags) else "absent"
+        data = await ac_get(f"contacts/{contact_id}/contactTags")
+        if not isinstance(data, dict) or not isinstance(data.get("contactTags"), list):
+            raise ValueError("Invalid contact tag response")
+        tags = data["contactTags"]
+        if any(not isinstance(t, dict) or str(t.get("contact")) != str(contact_id)
+               or not t.get("id") or not t.get("tag") for t in tags):
+            raise ValueError("Unscoped or malformed contact tag association")
+        return "present" if any(str(t["tag"]) == str(tag_id) for t in tags) else "absent"
     except Exception as exc:
         print(f"[license-deact] tag precheck failed ref={_license_contact_ref(contact_id)} "
               f"tag={tag_id} error={type(exc).__name__}")
         return "read_failed"
-
 
 async def _reconcile_uncertain_tag_write(contact_id: str, tag_id: str, reason: str) -> str:
     """Resolve an uncertain POST once, without issuing a second write."""

@@ -17,50 +17,50 @@ def association(contact="10", tag="20"):
 
 class LicenseTagWriteTests(unittest.IsolatedAsyncioTestCase):
     async def test_existing_tag_is_not_posted(self):
-        with patch.object(main, "ac_get_all", AsyncMock(return_value=[{"id": "1", "tag": "20"}])), \
+        with patch.object(main, "ac_get", AsyncMock(return_value={"contactTags": [{"id": "1", "contact": "10", "tag": "20"}]})), \
              patch.object(main, "ac_post", AsyncMock()) as post:
             result = await main._apply_tag_if_missing("10", "20")
         self.assertEqual(result, main._TAG_ALREADY_PRESENT)
         post.assert_not_awaited()
 
     async def test_successful_three_key_dictionary_is_counted(self):
-        with patch.object(main, "ac_get_all", AsyncMock(return_value=[])), \
+        with patch.object(main, "ac_get", AsyncMock(return_value={"contactTags": []})), \
              patch.object(main, "ac_post", AsyncMock(return_value=association())):
             result = await main._apply_tag_if_missing("10", "20")
         self.assertEqual(result, main._TAG_APPLIED)
 
     async def test_failed_precheck_does_not_post(self):
-        with patch.object(main, "ac_get_all", AsyncMock(side_effect=TimeoutError)), \
+        with patch.object(main, "ac_get", AsyncMock(side_effect=TimeoutError)), \
              patch.object(main, "ac_post", AsyncMock()) as post:
             result = await main._apply_tag_if_missing("10", "20")
         self.assertEqual(result, main._TAG_PRECHECK_FAILED)
         post.assert_not_awaited()
 
     async def test_uncertain_write_reconciles_when_tag_is_present(self):
-        reads = AsyncMock(side_effect=[[], [{"id": "1", "tag": "20"}]])
-        with patch.object(main, "ac_get_all", reads), \
+        reads = AsyncMock(side_effect=[{"contactTags": []}, {"contactTags": [{"id": "1", "contact": "10", "tag": "20"}]}])
+        with patch.object(main, "ac_get", reads), \
              patch.object(main, "ac_post", AsyncMock(side_effect=TimeoutError)) as post:
             result = await main._apply_tag_if_missing("10", "20")
         self.assertEqual(result, main._TAG_APPLIED_RECONCILED)
         post.assert_awaited_once()
 
     async def test_uncertain_write_confirmed_absent_is_failed_without_retry(self):
-        with patch.object(main, "ac_get_all", AsyncMock(side_effect=[[], []])), \
+        with patch.object(main, "ac_get", AsyncMock(side_effect=[{"contactTags": []}, {"contactTags": []}])), \
              patch.object(main, "ac_post", AsyncMock(side_effect=TimeoutError)) as post:
             result = await main._apply_tag_if_missing("10", "20")
         self.assertEqual(result, main._TAG_WRITE_FAILED)
         post.assert_awaited_once()
 
     async def test_uncertain_write_and_failed_verification_stays_uncertain(self):
-        reads = AsyncMock(side_effect=[[], TimeoutError()])
-        with patch.object(main, "ac_get_all", reads), \
+        reads = AsyncMock(side_effect=[{"contactTags": []}, TimeoutError()])
+        with patch.object(main, "ac_get", reads), \
              patch.object(main, "ac_post", AsyncMock(side_effect=TimeoutError)) as post:
             result = await main._apply_tag_if_missing("10", "20")
         self.assertEqual(result, main._TAG_WRITE_UNCERTAIN)
         post.assert_awaited_once()
 
     async def test_mismatched_response_is_reconciled_not_counted_as_success(self):
-        with patch.object(main, "ac_get_all", AsyncMock(side_effect=[[], []])), \
+        with patch.object(main, "ac_get", AsyncMock(side_effect=[{"contactTags": []}, {"contactTags": []}])), \
              patch.object(main, "ac_post", AsyncMock(return_value=association("other", "20"))):
             result = await main._apply_tag_if_missing("10", "20")
         self.assertEqual(result, main._TAG_WRITE_FAILED)
