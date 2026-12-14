@@ -495,7 +495,7 @@ async def _startup():
     asyncio.create_task(_slp_cache_loop())  # waits 90s, then fetches SLPs and kicks off location/state indexes
     asyncio.create_task(_lc_cache_loop())   # waits 90s then builds last-contacted cache
     asyncio.create_task(_ta_cache_loop())   # waits 90s then caches raw notes+activity for team report
-    asyncio.create_task(_license_deactivation_loop())  # daily license-expiration tagging; never replay immediately after deploy
+    # Automatic license tagging paused by request on 2026-12-14; no scheduled task is started.
     _load_schedules_from_disk()
     _scheduler.start()
     print(f"[scheduler] Started with {len(_schedules)} job(s)")
