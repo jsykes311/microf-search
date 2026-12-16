@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Customer Communications | Moogle</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f6f3;color:#142c24;font:16px system-ui,sans-serif}main{max-width:1120px;margin:auto;padding:36px 20px}h1{margin:8px 0}header p,p{color:#445c51}.badge{color:#087343;text-transform:uppercase;font-weight:700;letter-spacing:.08em;font-size:.8rem}.grid{display:grid;grid-template-columns:1fr 1fr;gap:20px;margin-top:24px}section{padding:22px;background:white;border:1px solid #dce7e0;border-radius:14px;min-width:0}h2{margin:0 0 12px}label{display:block;font-weight:600;margin:14px 0 5px}input,textarea,iframe{width:100%;border:1px solid #a9bdb1;border-radius:8px;padding:10px;font:inherit}textarea{min-height:300px;font:14px monospace;resize:vertical}button{background:white;color:#174733;border:1px solid #9ab5a6;border-radius:8px;padding:8px 12px;cursor:pointer;margin:4px 4px 4px 0}button[aria-pressed=true]{background:#0d6440;color:white;border-color:#0d6440}iframe{height:360px;pointer-events:none;background:white}pre{white-space:pre-wrap;overflow-wrap:anywhere}#preview-subject{overflow-wrap:anywhere}@media(max-width:780px){.grid{grid-template-columns:1fr}}
+</style>
+<main>
+<header><span class="badge">Moogle / Draft workspace</span>
+<h1>Customer Communications</h1>
+<p>Write and preview both versions of your email. This editor cannot send messages.</p></header>
+<div class="grid">
+<section aria-labelledby="editor-heading">
+<h2 id="editor-heading">Message builder</h2>
+<button type="button" id="starter">Insert starter layout</button>
+<label for="subject">Subject</label><input id="subject" maxlength="250" autocomplete="off">
+<div aria-label="Editing format">
+<button type="button" id="html-tab" aria-pressed="true">HTML</button>
+<button type="button" id="text-tab" aria-pressed="false">Plain text</button>
+</div>
+<div id="html-panel"><label for="html">HTML source</label><textarea id="html" spellcheck="false" maxlength="200000"></textarea></div>
+<div id="text-panel" hidden><label for="text">Plain-text version</label><textarea id="text" maxlength="100000"></textarea><button type="button" id="convert">Generate from HTML</button></div>
+</section>
+<section aria-labelledby="preview-heading">
+<h2 id="preview-heading">Preview</h2>
+<p id="preview-subject">No subject yet</p>
+<iframe id="preview" title="Email HTML preview" sandbox tabindex="-1" referrerpolicy="no-referrer"></iframe>
+<pre id="plain-preview" hidden></pre>
+<p>External images and links are disabled in preview. Review both versions before use.</p>
+</section>
+</div>
+</main>
+<script nonce="{{NONCE}}">
+const byId = id => document.getElementById(id);
+let plain = false;
+const update = () => {
+  byId('preview-subject').textContent = byId('subject').value || 'No subject yet';
+  byId('plain-preview').textContent = byId('text').value;
+  const draft = document.createElement('template');
+  draft.innerHTML = byId('html').value;
+  const scrub = fragment => {
+    fragment.querySelectorAll('script, iframe, object, embed, form, input, button, meta, link, base, svg, math').forEach(el => el.remove());
+    fragment.querySelectorAll('*').forEach(el => {
+      Array.from(el.attributes).forEach(a => {
+        if (/^(on|src|href|action|poster|background|ping)/i.test(a.name)) el.removeAttribute(a.name);
+      });
+      if (el.tagName === 'TEMPLATE') scrub(el.content);
+    });
+  };
+  scrub(draft.content);
+  if (!plain) byId('preview').srcdoc = '<!doctype html><meta charset=utf-8><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'">' + draft.innerHTML;
+  return draft.content;
+};
+const mode = next => {
+  plain = next;
+  byId('html-tab').setAttribute('aria-pressed', String(!plain));
+  byId('text-tab').setAttribute('aria-pressed', String(plain));
+  byId('html-panel').hidden = byId('preview').hidden = plain;
+  byId('text-panel').hidden = byId('plain-preview').hidden = !plain;
+  update();
+};
+byId('html-tab').onclick = () => mode(false);
+byId('text-tab').onclick = () => mode(true);
+['subject','html','text'].forEach(id => byId(id).addEventListener('input', update));
+byId('starter').onclick = () => {
+  if (byId('html').value.trim() && !confirm('Replace the current HTML with the starter layout?')) return;
+  byId('html').value = '<div style="max-width:600px;margin:auto;padding:24px;font-family:Arial,sans-serif;color:#142c24"><h1 style="color:#0d6440">Your headline</h1><p>Hello,</p><p>Write your message here.</p><p>Thank you,<br>Microf</p></div>';
+  mode(false);
+};
+byId('convert').onclick = () => {
+  if (byId('text').value.trim() && !confirm('Replace the current plain text?')) return;
+  const content = update();
+  content.querySelectorAll('style').forEach(el => el.remove());
+  content.querySelectorAll('br,p,h1,h2,h3,li,tr').forEach(el => el.append(document.createTextNode('\n')));
+  byId('text').value = content.textContent.trim();
+  update();
+};
+update();
+</script>
+</html>

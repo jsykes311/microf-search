@@ -1,0 +1,92 @@
+"""Fail-closed editor and signed provider callback; neither endpoint sends mail."""
+import csv
+import io
+import os
+import re
+import secrets
+from pathlib import Path
+
+from fastapi import HTTPException, Request
+from fastapi.responses import Response
+from starlette.concurrency import run_in_threadpool
+
+from customer_comms import authorized
+from customer_comms_events import MAX_BODY, verified_events
+from customer_comms_queue import Queue
+
+WEBHOOK = "/webhook/customer-comms/sendgrid"
+
+
+def install_customer_comms(app, session_email, identity_ready):
+    def active():
+        service = os.getenv("RENDER_SERVICE_ID")
+        target = os.getenv("CUSTOMER_COMMS_SERVICE_ID")
+        return bool(identity_ready and os.getenv("CUSTOMER_COMMS_ENABLED") == "1"
+                    and service and service == target and os.getenv("CUSTOMER_COMMS_ALLOWLIST", "").strip())
+
+    def require_editor(request):
+        if not active():
+            raise HTTPException(404)
+        if not authorized(session_email(request), enabled=True,
+                          service=os.getenv("RENDER_SERVICE_ID"),
+                          target=os.getenv("CUSTOMER_COMMS_SERVICE_ID"),
+                          identity_ready=identity_ready,
+                          allowlist=os.getenv("CUSTOMER_COMMS_ALLOWLIST", "")):
+            raise HTTPException(403)
+
+    @app.get("/customer-communications", include_in_schema=False)
+    async def editor(request: Request):
+        require_editor(request)
+        nonce = secrets.token_urlsafe(24)
+        page = Path(__file__).with_name("customer_comms_editor.html").read_text(encoding="utf-8")
+        return Response(page.replace("{{NONCE}}", nonce), media_type="text/html", headers={
+            "Cache-Control": "no-store",
+            "Referrer-Policy": "no-referrer",
+            "Content-Security-Policy": f"default-src 'none'; script-src 'nonce-{nonce}'; "
+            "style-src 'unsafe-inline'; frame-src 'self' about:; frame-ancestors 'none'; base-uri 'none'",
+        })
+
+    @app.post(WEBHOOK, include_in_schema=False)
+    async def delivery(request: Request):
+        key = os.getenv("CUSTOMER_COMMS_WEBHOOK_PUBLIC_KEY")
+        directory = os.getenv("CUSTOMER_COMMS_DATA_DIR")
+        if not active() or not key or not directory:
+            raise HTTPException(404)
+        root = Path(directory)
+        if not root.is_absolute() or not root.is_dir() or root.stat().st_mode & 0o077:
+            raise HTTPException(503, "Delivery storage unavailable")
+        body = bytearray()
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > MAX_BODY:
+                raise HTTPException(413)
+            body.extend(chunk)
+        try:
+            events = verified_events(bytes(body),
+                request.headers.get("X-Twilio-Email-Event-Webhook-Signature", ""),
+                request.headers.get("X-Twilio-Email-Event-Webhook-Timestamp", ""), key)
+        except (ValueError, RecursionError):
+            raise HTTPException(400, "Invalid webhook") from None
+        if events:
+            await run_in_threadpool(lambda: Queue(root / "campaigns.sqlite").record_delivery(events))
+        return Response(status_code=204)
+
+    @app.get("/api/customer-communications/{campaign}/delivery.csv", include_in_schema=False)
+    async def report(campaign: str, request: Request):
+        require_editor(request)
+        directory = os.getenv("CUSTOMER_COMMS_DATA_DIR", "")
+        root = Path(directory)
+        db = root / "campaigns.sqlite"
+        if (not re.fullmatch(r"[a-f0-9]{32}", campaign) or not root.is_absolute()
+                or not root.is_dir() or root.stat().st_mode & 0o077 or not db.is_file()):
+            raise HTTPException(404)
+        rows = await run_in_threadpool(lambda: Queue(db).delivery_report(campaign))
+        if not rows:
+            raise HTTPException(404)
+        out = io.StringIO()
+        writer = csv.DictWriter(out, fieldnames=["row_no", "submission", "delivery"])
+        writer.writeheader()
+        writer.writerows(rows)
+        return Response(out.getvalue(), media_type="text/csv", headers={
+            "Cache-Control": "no-store",
+            "Content-Disposition": 'attachment; filename="moogle-delivery.csv"',
+        })

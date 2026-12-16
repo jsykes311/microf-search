@@ -338,7 +338,7 @@ class _MSAuthMiddleware(BaseHTTPMiddleware):
     _PUBLIC = {"/login", "/auth/start", "/auth/callback", "/logout", "/health",
                "/api/health", "/api/map-config", "/api/dealer-index/status", "/dealer-locator", "/dealer-locator-beta",
                "/api/accounts/nearest", "/api/accounts/by-state",
-               "/webhook/deal-created",
+               "/webhook/deal-created", "/webhook/customer-comms/sendgrid",
                "/api/careers/apply"}
 
     async def dispatch(self, request: _Request, call_next):
@@ -372,6 +372,13 @@ class _MSAuthMiddleware(BaseHTTPMiddleware):
 # Register auth middleware after the class is defined, after CORS so CORS
 # headers are still applied before the 401/redirect response is returned.
 app.add_middleware(_MSAuthMiddleware)
+
+from customer_comms_ui import install_customer_comms
+
+install_customer_comms(app, _get_session_email, bool(
+    _AZ_CLIENT_ID and _AZ_CLIENT_SEC and len(_SESSION_SECRET) >= 32
+    and _SESSION_SECRET != "dev-secret-please-set-me"
+))
 
 app.mount("/static", StaticFiles(directory="static"), name="static")
 

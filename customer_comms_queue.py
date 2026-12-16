@@ -28,6 +28,11 @@ class Queue:
                     id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, campaign TEXT NOT NULL,
                     actor TEXT NOT NULL, action TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS delivery_event (
+                    id TEXT PRIMARY KEY, message TEXT NOT NULL REFERENCES message(id),
+                    kind TEXT NOT NULL, occurred INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS delivery_message ON delivery_event(message);
             """)
 
     @contextmanager
@@ -160,3 +165,21 @@ class Queue:
         with self.tx() as db:
             return dict(db.execute("SELECT state,count(*) FROM message WHERE campaign=? GROUP BY state",
                                    (campaign,)).fetchall())
+
+    def record_delivery(self, events):
+        with self.tx() as db:
+            db.executemany("""INSERT OR IGNORE INTO delivery_event
+                SELECT ?,id,?,? FROM message WHERE id=? AND
+                state IN ('sending','accepted','uncertain')""", events)
+
+    def delivery_report(self, campaign):
+        with self.tx() as db:
+            return [dict(row) for row in db.execute("""
+                SELECT m.row_no,m.state AS submission,
+                (SELECT kind FROM delivery_event WHERE message=m.id
+                 ORDER BY occurred DESC,
+                 CASE kind WHEN 'bounce' THEN 3 WHEN 'dropped' THEN 3
+                 WHEN 'delivered' THEN 2 WHEN 'deferred' THEN 1 ELSE 0 END DESC,id DESC
+                 LIMIT 1) AS delivery
+                FROM message m WHERE m.campaign=? ORDER BY row_no
+            """, (campaign,))]
