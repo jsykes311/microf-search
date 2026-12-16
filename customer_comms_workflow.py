@@ -191,3 +191,19 @@ def install_workflow(app, require_editor):
             checked(lambda: queue.pause(campaign, owner, resume=action == "resume", owned=True))
         await run_in_threadpool(apply)
         return {"state": "approved" if action == "resume" else "paused"}
+
+    @app.post(PREFIX + "/review/{campaign}/reconcile")
+    async def reconcile(campaign: str, request: Request):
+        owner = require_editor(request)
+        body = await read_json(request, 4096)
+        decision, reference = body.get("decision"), body.get("reference", "")
+        if (decision not in ("signed_events", "close_unknown") or body.get("confirm") is not True
+                or not isinstance(reference, str)):
+            raise HTTPException(422, "Explicit reconciliation decision required")
+        if decision == "close_unknown":
+            reviewers = {email.strip().casefold() for email in
+                         os.getenv("CUSTOMER_COMMS_RECONCILIATION_ALLOWLIST", "").split(",")}
+            if owner not in reviewers:
+                raise HTTPException(403, "Closing unverified sends requires reconciliation permission")
+        return await run_in_threadpool(lambda: checked(lambda: storage().reconcile_uncertain(
+            campaign, owner, close_unverified=decision == "close_unknown", reference=reference)))

@@ -81,6 +81,13 @@
 <button type="button" id="pause-dispatch" disabled>Pause dispatch</button>
 <button type="button" id="resume-dispatch" disabled>Resume dispatch</button>
 <a id="delivery-report" hidden>Download delivery CSV</a>
+<div id="reconciliation" hidden>
+<h3>Uncertain send reconciliation</h3>
+<p>Verify evidence before resuming. Missing evidence is not proof of non-delivery. Closing unknown submissions will not send them again.</p>
+<button type="button" id="reconcile-events">Apply verified SendGrid events</button>
+<label for="case-reference">Case reference (e.g. OPS-123)</label><input id="case-reference" maxlength="29">
+<button type="button" id="close-unknown">Close remaining unknown sends without retry</button>
+</div>
 </details>
 </section>
 </main>
@@ -252,7 +259,9 @@ async function openReview(id) {
   byId('resume-dispatch').disabled = review.state !== 'paused' ||
     ['sending','uncertain','rejected'].some(state => review.progress?.[state]);
   byId('delivery-report').href = prefix + '/' + id + '/delivery.csv';
-  byId('delivery-report').hidden = false;
+  byId('delivery-report').hidden = review.state === 'archived';
+  byId('reconciliation').hidden = review.state !== 'paused' || !review.progress?.uncertain;
+  if (review.archive) show('dispatch-progress','Archived: ' + JSON.stringify(review.archive));
   renderPage('review-rows',review.recipients,reviewPage);
 }
 action('stage', async () => {
@@ -290,6 +299,19 @@ async function dispatchControl(command) {
 }
 byId('pause-dispatch').onclick = () => dispatchControl('pause').catch(err => show('workflow-status',err.message));
 byId('resume-dispatch').onclick = () => dispatchControl('resume').catch(err => show('workflow-status',err.message));
+async function reconcile(decision) {
+  if (!reviewId || !confirm(decision === 'signed_events' ?
+      'Apply signed evidence to this campaign without sending anything?' :
+      'Apply signed evidence, then close ALL remaining uncertain sends without retry?')) return;
+  const result = await api('/review/' + reviewId + '/reconcile',{
+    decision,reference:value('case-reference'),confirm:true
+  });
+  await openReview(reviewId);
+  show('workflow-status','Confirmed by signed events: ' + result.evidenced +
+    '; closed unknown without retry: ' + result.closed_unknown + '.');
+}
+action('reconcile-events', () => reconcile('signed_events'));
+action('close-unknown', () => reconcile('close_unknown'));
 api('/workspace').then(result => {
   setAudience(result); if (result.draft) load(result.draft); show('workflow-status','Workspace loaded.');
 }).catch(error => show('workflow-status',error.message));

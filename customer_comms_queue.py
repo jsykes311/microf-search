@@ -34,7 +34,8 @@ class Queue:
                 );
                 CREATE INDEX IF NOT EXISTS delivery_message ON delivery_event(message);
                 CREATE TABLE IF NOT EXISTS workspace (
-                    owner TEXT PRIMARY KEY, revision INTEGER NOT NULL, data TEXT NOT NULL
+                    owner TEXT PRIMARY KEY, revision INTEGER NOT NULL, data TEXT NOT NULL,
+                    updated INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE TABLE IF NOT EXISTS internal_test (
                     campaign TEXT NOT NULL REFERENCES campaign(id), variant TEXT NOT NULL,
@@ -44,6 +45,12 @@ class Queue:
                     id INTEGER PRIMARY KEY CHECK(id=1), not_before INTEGER NOT NULL
                 );
             """)
+            if "updated" not in {r[1] for r in db.execute("PRAGMA table_info(workspace)")}:
+                try:
+                    db.execute("ALTER TABLE workspace ADD COLUMN updated INTEGER NOT NULL DEFAULT 0")
+                except sqlite3.OperationalError as exc:
+                    if "duplicate column name" not in str(exc):
+                        raise
 
     @contextmanager
     def tx(self):
@@ -51,6 +58,7 @@ class Queue:
         db.row_factory = sqlite3.Row
         try:
             db.execute("PRAGMA foreign_keys=ON")
+            db.execute("PRAGMA secure_delete=ON")
             db.execute("BEGIN IMMEDIATE")
             yield db
             db.commit()
@@ -191,7 +199,7 @@ class Queue:
         with self.tx() as db:
             db.executemany("""INSERT OR IGNORE INTO delivery_event
                 SELECT ?,id,?,? FROM message WHERE id=? AND
-                state IN ('sending','accepted','uncertain')""", events)
+                state IN ('sending','accepted','uncertain','closed_unknown')""", events)
 
     def delivery_report(self, campaign):
         with self.tx() as db:
@@ -201,7 +209,7 @@ class Queue:
                  ORDER BY occurred DESC,
                  CASE kind WHEN 'bounce' THEN 3 WHEN 'dropped' THEN 3
                  WHEN 'delivered' THEN 2 WHEN 'deferred' THEN 1 ELSE 0 END DESC,id DESC
-                 LIMIT 1) AS delivery
+                 LIMIT 1) AS delivery, m.id AS message_id
                 FROM message m WHERE m.campaign=? ORDER BY row_no
             """, (campaign,))]
 
@@ -212,9 +220,9 @@ class Queue:
 
     def save_workspace(self, owner, revision, data):
         with self.tx() as db:
-            db.execute("INSERT OR IGNORE INTO workspace VALUES (?,0,'{}')", (owner,))
-            changed = db.execute("UPDATE workspace SET revision=revision+1,data=? WHERE owner=? AND revision=?",
-                                 (json.dumps(data), owner, revision))
+            db.execute("INSERT OR IGNORE INTO workspace(owner,revision,data) VALUES (?,0,'{}')", (owner,))
+            changed = db.execute("UPDATE workspace SET revision=revision+1,data=?,updated=? WHERE owner=? AND revision=?",
+                                 (json.dumps(data), int(time.time()), owner, revision))
             if not changed.rowcount:
                 raise ValueError("Workspace changed in another tab. Reload before saving.")
         return revision + 1
@@ -273,3 +281,69 @@ class Queue:
                 raise ValueError("An accepted internal test is required for each variant")
             db.execute("UPDATE campaign SET state='approved' WHERE id=?", (campaign,))
             self.audit(db, campaign, owner, "approved")
+
+    def reconcile_uncertain(self, campaign, owner, *, close_unverified=False, reference=""):
+        """Never requeue. Use signed provider evidence or close as unknown/no resend."""
+        import re
+        if close_unverified and not re.fullmatch(r"[A-Z][A-Z0-9]{1,15}-[0-9]{1,12}", reference):
+            raise ValueError("Use a case reference such as OPS-123 (no customer data)")
+        with self.tx() as db:
+            row = self.owned_campaign(db, campaign, owner)
+            if row["state"] != "paused" or db.execute(
+                    "SELECT 1 FROM message WHERE campaign=? AND state='sending'", (campaign,)).fetchone():
+                raise ValueError("Reconciliation requires a paused campaign with no in-flight batch")
+            evidenced = db.execute("""UPDATE message SET state='accepted'
+                WHERE campaign=? AND state='uncertain' AND EXISTS
+                (SELECT 1 FROM delivery_event WHERE message=message.id)""", (campaign,)).rowcount
+            closed = 0
+            if close_unverified:
+                closed = db.execute("""UPDATE message SET state='closed_unknown'
+                    WHERE campaign=? AND state='uncertain'""", (campaign,)).rowcount
+            if evidenced:
+                self.audit(db, campaign, owner, f"reconciled_signed_event:{evidenced}")
+            if closed:
+                self.audit(db, campaign, owner, f"closed_unknown_no_resend:{closed}:{reference}")
+            if (evidenced or closed) and not db.execute("""SELECT 1 FROM message WHERE campaign=?
+                AND state IN ('queued','sending','uncertain','rejected')""", (campaign,)).fetchone():
+                db.execute("UPDATE campaign SET state='finished' WHERE id=?", (campaign,))
+            return {"evidenced": evidenced, "closed_unknown": closed}
+
+    def retention(self, *, workspace_days, campaign_days, apply=False, now=None):
+        """Expire private inputs; retain digest, aggregate outcomes and audit tombstones."""
+        if any(type(days) is not int or not 1 <= days <= 36500
+               for days in (workspace_days, campaign_days)):
+            raise ValueError("Specify approved retention periods, in whole days")
+        now = int(time.time()) if now is None else now
+        with self.tx() as db:
+            workspaces = db.execute("""SELECT owner FROM workspace w
+                WHERE updated>0 AND updated<=? AND data!='{}' AND NOT EXISTS (
+                    SELECT 1 FROM audit a JOIN campaign c ON c.id=a.campaign
+                    WHERE a.actor=w.owner AND a.action='staged' AND c.state IN ('approved','paused')
+                )""", (now - workspace_days * 86400,)).fetchall()
+            campaigns = db.execute("""SELECT c.id FROM campaign c
+                WHERE c.state IN ('finished','review')
+                AND (SELECT max(ts) FROM audit WHERE campaign=c.id)<=?
+                AND NOT EXISTS (SELECT 1 FROM message m WHERE m.campaign=c.id
+                    AND m.state IN ('sending','uncertain','rejected'))
+                AND NOT EXISTS (SELECT 1 FROM internal_test t WHERE t.campaign=c.id AND t.state='uncertain')
+                AND NOT EXISTS (SELECT 1 FROM delivery_event e JOIN message m ON m.id=e.message
+                    WHERE m.campaign=c.id AND e.occurred>?)""",
+                (now - campaign_days * 86400, now - campaign_days * 86400)).fetchall()
+            if apply is True:
+                db.executemany("UPDATE workspace SET data='{}',revision=revision+1,updated=0 WHERE owner=?",
+                               workspaces)
+                for (cid,) in campaigns:
+                    counts = dict(db.execute("SELECT state,count(*) FROM message WHERE campaign=? GROUP BY state",
+                                             (cid,)).fetchall())
+                    delivery = dict(db.execute("""SELECT kind,count(*) FROM delivery_event
+                        WHERE message IN (SELECT id FROM message WHERE campaign=?) GROUP BY kind""",
+                                               (cid,)).fetchall())
+                    db.execute("DELETE FROM delivery_event WHERE message IN (SELECT id FROM message WHERE campaign=?)", (cid,))
+                    db.execute("DELETE FROM internal_test WHERE campaign=?", (cid,))
+                    db.execute("DELETE FROM message WHERE campaign=?", (cid,))
+                    archive = {"sender": "", "variants": {}, "recipients": [],
+                               "archive": {"submission_counts": counts, "delivery_event_counts": delivery}}
+                    db.execute("UPDATE campaign SET snapshot=?,state='archived' WHERE id=?",
+                               (json.dumps(archive), cid))
+                    self.audit(db, cid, "retention", "archived_customer_data")
+            return {"workspaces": len(workspaces), "campaigns": len(campaigns), "applied": apply is True}

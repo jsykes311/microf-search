@@ -115,7 +115,7 @@ def install_customer_comms(app, session_email, identity_ready):
         if not rows:
             raise HTTPException(404)
         out = io.StringIO()
-        writer = csv.DictWriter(out, fieldnames=["row_no", "submission", "delivery"])
+        writer = csv.DictWriter(out, fieldnames=["row_no", "submission", "delivery", "message_id"])
         writer.writeheader()
         writer.writerows(rows)
         return Response(out.getvalue(), media_type="text/csv", headers={
