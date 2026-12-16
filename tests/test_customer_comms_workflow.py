@@ -81,3 +81,10 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(post(path + "/approve", digest="wrong", confirm=True).status_code, 422)
             self.assertEqual(post(path + "/approve", digest=digest, confirm=True).json()["state"], "approved")
             self.assertEqual(submit.await_count, 4)  # Approval itself never calls SendGrid.
+            self.assertEqual(post(path + "/dispatch", action="pause", confirm=False).status_code, 422)
+            self.assertEqual(post(path + "/dispatch", action="pause", confirm=True).json()["state"], "paused")
+            denied = client.post(base + path + "/dispatch", json={"action": "resume", "confirm": True},
+                                 headers={**headers, "test-user": "other@example.com"})
+            self.assertEqual(denied.status_code, 404)
+            self.assertEqual(post(path + "/dispatch", action="resume", confirm=True).json()["state"], "approved")
+            self.assertEqual(submit.await_count, 4)

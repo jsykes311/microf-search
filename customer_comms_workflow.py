@@ -178,3 +178,16 @@ def install_workflow(app, require_editor):
         await run_in_threadpool(lambda: checked(storage().approve_reviewed, campaign,
                                                 body.get("digest"), owner, body.get("confirm")))
         return {"state": "approved"}
+
+    @app.post(PREFIX + "/review/{campaign}/dispatch")
+    async def dispatch_control(campaign: str, request: Request):
+        owner = require_editor(request)
+        body = await read_json(request, 4096)
+        action = body.get("action")
+        if action not in ("pause", "resume") or body.get("confirm") is not True:
+            raise HTTPException(422, "Explicit pause or resume confirmation required")
+        def apply():
+            queue = storage()
+            checked(lambda: queue.pause(campaign, owner, resume=action == "resume", owned=True))
+        await run_in_threadpool(apply)
+        return {"state": "approved" if action == "resume" else "paused"}

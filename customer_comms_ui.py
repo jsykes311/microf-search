@@ -1,9 +1,12 @@
 """Fail-closed editor and signed provider callback; neither endpoint sends mail."""
+import asyncio
 import csv
 import io
+import logging
 import os
 import re
 import secrets
+from contextlib import suppress
 from pathlib import Path
 
 from fastapi import HTTPException, Request
@@ -13,7 +16,8 @@ from starlette.concurrency import run_in_threadpool
 from customer_comms import authorized
 from customer_comms_events import MAX_BODY, verified_events
 from customer_comms_queue import Queue
-from customer_comms_workflow import install_workflow
+from customer_comms_workflow import install_workflow, storage
+from customer_comms_worker import run_worker
 
 WEBHOOK = "/webhook/customer-comms/sendgrid"
 
@@ -38,6 +42,29 @@ def install_customer_comms(app, session_email, identity_ready):
         return email.casefold()
 
     install_workflow(app, require_editor)
+
+    async def dispatch_worker():
+        try:
+            queue = await run_in_threadpool(storage)
+            await run_worker(queue, os.getenv("SENDGRID_API_KEY", ""), live_enabled=True)
+        except Exception as exc:
+            # Never log provider payloads, recipient data, or exception details.
+            logging.getLogger(__name__).error("Customer Communications worker stopped (%s)",
+                                              type(exc).__name__)
+
+    @app.on_event("startup")
+    async def start_dispatch_worker():
+        if (active() and os.getenv("CUSTOMER_COMMS_LIVE_WORKER_ENABLED") == "1"
+                and os.getenv("SENDGRID_API_KEY") and os.getenv("CUSTOMER_COMMS_WEBHOOK_PUBLIC_KEY")):
+            app.state.customer_comms_worker = asyncio.create_task(dispatch_worker())
+
+    @app.on_event("shutdown")
+    async def stop_dispatch_worker():
+        task = getattr(app.state, "customer_comms_worker", None)
+        if task:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
 
     @app.get("/customer-communications", include_in_schema=False)
     async def editor(request: Request):

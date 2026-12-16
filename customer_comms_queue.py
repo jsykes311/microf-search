@@ -40,6 +40,9 @@ class Queue:
                     campaign TEXT NOT NULL REFERENCES campaign(id), variant TEXT NOT NULL,
                     state TEXT NOT NULL, PRIMARY KEY(campaign,variant)
                 );
+                CREATE TABLE IF NOT EXISTS dispatch_control (
+                    id INTEGER PRIMARY KEY CHECK(id=1), not_before INTEGER NOT NULL
+                );
             """)
 
     @contextmanager
@@ -90,9 +93,14 @@ class Queue:
                 raise ValueError("Review snapshot changed or already approved")
             self.audit(db, campaign, actor, "approved")
 
-    def pause(self, campaign, actor, *, resume=False):
+    def pause(self, campaign, actor, *, resume=False, owned=False):
         old, new = ("paused", "approved") if resume else ("approved", "paused")
         with self.tx() as db:
+            if owned:
+                self.owned_campaign(db, campaign, actor)
+            if resume and db.execute("""SELECT 1 FROM message WHERE campaign=?
+                AND state IN ('sending','uncertain','rejected') LIMIT 1""", (campaign,)).fetchone():
+                raise ValueError("Cannot resume while sends are in flight or outcomes need reconciliation")
             change = db.execute("UPDATE campaign SET state=? WHERE id=? AND state=?",
                                 (new, campaign, old))
             if change.rowcount != 1:
@@ -112,6 +120,8 @@ class Queue:
         """Atomically reserve one bounded, single-variant batch."""
         now = int(time.time())
         with self.tx() as db:
+            if db.execute("SELECT 1 FROM dispatch_control WHERE not_before>?", (now,)).fetchone():
+                return None
             if db.execute("SELECT 1 FROM message WHERE state='sending' LIMIT 1").fetchone():
                 return None
             first = db.execute("""SELECT m.campaign,m.variant,c.snapshot FROM message m
@@ -152,9 +162,13 @@ class Queue:
                 state = "accepted"
             elif status == 429:
                 state = "rate_limited"
+                deadline = int(time.time()) + min(900, max(30, retry_after))
+                db.execute("""INSERT INTO dispatch_control VALUES(1,?)
+                            ON CONFLICT(id) DO UPDATE SET not_before=max(not_before,excluded.not_before)""",
+                           (deadline,))
                 db.execute("""UPDATE message SET state='queued', after=?
                     WHERE attempt=? AND state='sending' AND attempts<4""",
-                    (int(time.time()) + min(900, max(30, retry_after)), attempt))
+                    (deadline, attempt))
             elif isinstance(status, int) and 400 <= status < 500:
                 state = "rejected"
             else:
@@ -219,7 +233,9 @@ class Queue:
             row = self.owned_campaign(db, campaign, owner)
             tests = dict(db.execute("SELECT variant,state FROM internal_test WHERE campaign=?",
                                     (campaign,)).fetchall())
-            return dict(digest=row["digest"], state=row["state"], tests=tests,
+            progress = dict(db.execute("SELECT state,count(*) FROM message WHERE campaign=? GROUP BY state",
+                                      (campaign,)).fetchall())
+            return dict(digest=row["digest"], state=row["state"], tests=tests, progress=progress,
                         **json.loads(row["snapshot"]))
 
     def reserve_test(self, campaign, owner, variant):

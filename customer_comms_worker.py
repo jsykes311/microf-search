@@ -21,9 +21,7 @@ async def run_worker(queue, key, *, live_enabled=False, transport=None):
                 attempt, payload = batch
                 status, delay = await submit(payload, key, live_enabled=True, transport=transport)
                 queue.finish(attempt, status, delay)
-                # Honor provider throttling across campaigns, not just the rejected batch.
-                if status == 429:
-                    await asyncio.sleep(min(900, max(30, delay)))
+                # The queue persists the provider cooldown across campaigns and restarts.
             await asyncio.sleep(2)
     finally:
         os.close(fd)

@@ -74,6 +74,14 @@
 <label><input style="width:auto" type="checkbox" id="approve-confirm"> I reviewed the exact sender, recipients, and content, and approve this campaign for live sending.</label>
 <button type="button" id="approve">Approve reviewed campaign</button>
 </details>
+<details open><summary>4. Monitor and control dispatch</summary>
+<p id="dispatch-progress">Open a staged campaign to view its progress.</p>
+<p>Pausing stops new batches. A batch already handed to SendGrid may still finish. Campaigns with unresolved sends cannot be resumed from here.</p>
+<button type="button" id="refresh-progress" disabled>Refresh progress</button>
+<button type="button" id="pause-dispatch" disabled>Pause dispatch</button>
+<button type="button" id="resume-dispatch" disabled>Resume dispatch</button>
+<a id="delivery-report" hidden>Download delivery CSV</a>
+</details>
 </section>
 </main>
 <script nonce="{{NONCE}}">
@@ -237,6 +245,14 @@ async function openReview(id) {
   const contents = Object.entries(review.variants).map(([kind,msg]) => kind + ': ' + msg.subject + ' (test: ' + (review.tests[kind] || 'not run') + ')');
   show('review-summary',['Sender: ' + review.sender,'Recipients: ' + review.recipients.length,
     'State: ' + review.state,...contents].join('\n'));
+  const progress = Object.entries(review.progress || {}).map(([state,count]) => state + ': ' + count);
+  show('dispatch-progress',[review.state,...progress].join(' | '));
+  byId('refresh-progress').disabled = false;
+  byId('pause-dispatch').disabled = review.state !== 'approved';
+  byId('resume-dispatch').disabled = review.state !== 'paused' ||
+    ['sending','uncertain','rejected'].some(state => review.progress?.[state]);
+  byId('delivery-report').href = prefix + '/' + id + '/delivery.csv';
+  byId('delivery-report').hidden = false;
   renderPage('review-rows',review.recipients,reviewPage);
 }
 action('stage', async () => {
@@ -263,6 +279,17 @@ action('approve', async () => {
   await api('/review/' + reviewId + '/approve',{digest:review.digest,confirm:true});
   await openReview(reviewId); show('workflow-status','Campaign approved.');
 });
+action('refresh-progress', () => openReview(reviewId));
+async function dispatchControl(command) {
+  if (!reviewId || !confirm(command === 'pause' ?
+      'Pause before the next batch? An in-flight batch can still finish.' :
+      'Resume sending the remaining approved recipients if the worker is enabled?')) return;
+  await api('/review/' + reviewId + '/dispatch',{action:command,confirm:true});
+  await openReview(reviewId);
+  show('workflow-status',command === 'pause' ? 'Campaign paused.' : 'Campaign resumed.');
+}
+byId('pause-dispatch').onclick = () => dispatchControl('pause').catch(err => show('workflow-status',err.message));
+byId('resume-dispatch').onclick = () => dispatchControl('resume').catch(err => show('workflow-status',err.message));
 api('/workspace').then(result => {
   setAudience(result); if (result.draft) load(result.draft); show('workflow-status','Workspace loaded.');
 }).catch(error => show('workflow-status',error.message));
