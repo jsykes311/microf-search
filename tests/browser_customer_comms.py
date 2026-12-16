@@ -43,7 +43,7 @@ def main():
                     browser = playwright.chromium.launch(
                         executable_path="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
                         args=["--disable-background-networking"])
-                    page = browser.new_page()
+                    page = browser.new_page(viewport={"width": 1280, "height": 1500})
                     page.route("**/*", lambda route: route.continue_()
                                if route.request.url.startswith(origin + "/") else route.abort())
                     page.on("dialog", lambda dialog: dialog.accept())
@@ -53,13 +53,27 @@ def main():
                     page.locator("#subject").fill("Synthetic notice")
                     page.get_by_role("button", name="Insert starter layout").click()
                     expect(page.frame_locator("#preview").get_by_role("heading")).to_have_text("Your headline")
+                    page.get_by_role("button", name="+ Button", exact=True).click()
+                    page.get_by_label("Button label").fill("Read the notice")
+                    page.get_by_label("Destination HTTPS URL").fill("https://example.test/notice")
+                    handle = page.locator('[data-index="2"] .drag-handle').bounding_box()
+                    target = page.locator('[data-index="0"] .block-head').bounding_box()
+                    page.mouse.move(handle["x"] + handle["width"]/2, handle["y"] + handle["height"]/2)
+                    page.mouse.down()
+                    page.mouse.move(target["x"]+20, target["y"]+10, steps=15)
+                    page.mouse.move(target["x"]+25, target["y"]+12)
+                    page.mouse.up()
+                    expect(page.locator('[data-index="0"] strong')).to_have_text("Button")
+                    page.get_by_role("button", name="Move Button down").click()
+                    expect(page.locator('[data-index="1"] strong')).to_have_text("Button")
                     page.get_by_role("button", name="Plain text", exact=True).click()
-                    page.get_by_role("button", name="Generate from HTML").click()
-                    expect(page.locator("#text")).not_to_have_value("")
+                    expect(page.locator("#text")).to_have_value(
+                        "Your headline\n\nRead the notice: https://example.test/notice\n\nHello,\n\nWrite your message here.\n\nThank you,\nMicrof")
                     page.locator("#save-draft").click()
                     expect(status).to_have_text("Draft saved.")
                     page.reload()
                     expect(page.locator("#subject")).to_have_value("Synthetic notice")
+                    expect(page.locator('[data-index="1"] strong')).to_have_text("Button")
                     page.locator("#csv").set_input_files({"name": "synthetic.csv", "mimeType": "text/csv",
                         "buffer": b"Email,Account,Opt,Type\na@example.test,1,N,A\nshared@example.test,2,N,A\nshared@example.test,3,Y,B\n"})
                     for key, value in {"email":"Email","account":"Account","opt_out":"Opt","privacy_type":"Type"}.items():

@@ -30,9 +30,13 @@ class WorkflowTests(unittest.TestCase):
                 return client.get(base + path, headers={"test-user": identity})
             self.assertEqual(client.post(base + "/workspace", json={}, headers={
                 **headers, "origin": "https://other.example.com"}).status_code, 403)
-            self.assertEqual(post("/workspace", revision=0, draft=msg).json()["revision"], 1)
+            self.assertEqual(post("/workspace", revision=0, draft=msg,
+                                  design={"blocks":[{"kind":"script","text":"","url":""}],"autoText":True}).status_code,422)
+            design = {"blocks":[{"kind":"heading","text":"Notice","url":""}],"autoText":True}
+            self.assertEqual(post("/workspace", revision=0, draft=msg, design=design).json()["revision"], 1)
             self.assertEqual(post("/workspace", revision=0, draft=msg).status_code, 422)
             self.assertEqual(get("/workspace").json()["draft"], msg)
+            self.assertEqual(get("/workspace").json()["design"], design)
             self.assertNotIn("draft", get("/workspace", "other@example.com").json())
             imported = post("/audience", revision=1, csv=(
                 "Email,Account,Opt,Type\na@example.com,1,N,A\nb@example.com,2,N,B\n"

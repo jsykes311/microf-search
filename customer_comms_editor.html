@@ -5,22 +5,35 @@
 <title>Customer Communications | Moogle</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#f2f6f3;color:#142c24;font:16px system-ui,sans-serif}main{max-width:1120px;margin:auto;padding:36px 20px}h1{margin:8px 0}header p,p{color:#445c51}.badge{color:#087343;text-transform:uppercase;font-weight:700;letter-spacing:.08em;font-size:.8rem}.grid{display:grid;grid-template-columns:1fr 1fr;gap:20px;margin-top:24px}section{padding:22px;background:white;border:1px solid #dce7e0;border-radius:14px;min-width:0}h2{margin:0 0 12px}label{display:block;font-weight:600;margin:14px 0 5px}input,textarea,iframe{width:100%;border:1px solid #a9bdb1;border-radius:8px;padding:10px;font:inherit}textarea{min-height:300px;font:14px monospace;resize:vertical}button{background:white;color:#174733;border:1px solid #9ab5a6;border-radius:8px;padding:8px 12px;cursor:pointer;margin:4px 4px 4px 0}button[aria-pressed=true]{background:#0d6440;color:white;border-color:#0d6440}iframe{height:360px;pointer-events:none;background:white}pre{white-space:pre-wrap;overflow-wrap:anywhere}#preview-subject{overflow-wrap:anywhere}@media(max-width:780px){.grid{grid-template-columns:1fr}}
+.palette{display:flex;flex-wrap:wrap;gap:5px;margin:8px 0 12px}.palette button{background:#eaf4ee;margin:0}.block{border:1px solid #cddfd3;border-radius:10px;padding:12px;margin:8px 0;background:#fafcfb}.block-head{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.block-head strong{flex:1}.block-head button{font-size:.8rem;padding:5px 8px;margin:0}.drag-handle{cursor:grab;color:#0d6440;font-size:1.25rem}.block textarea{min-height:82px;font:inherit}.block label{font-size:.85rem;margin-top:8px}.block[data-over=true]{outline:2px solid #0d6440;outline-offset:2px}.empty{padding:18px;border:1px dashed #a9bdb1;border-radius:8px;font-size:.95rem}.primary{background:#0d6440;color:white;border-color:#0d6440}#builder-notice{font-size:.85rem;margin:8px 0}#workflow-status{overflow-wrap:anywhere}
 </style>
 <main>
 <header><span class="badge">Moogle / Draft workspace</span>
 <h1>Customer Communications</h1>
-<p>Write and preview both versions of your email. This editor cannot send messages.</p></header>
+<p>Build your email with blocks. Preview as you go, then save your draft.</p></header>
 <div class="grid">
 <section aria-labelledby="editor-heading">
 <h2 id="editor-heading">Message builder</h2>
-<button type="button" id="starter">Insert starter layout</button>
 <label for="subject">Subject</label><input id="subject" maxlength="250" autocomplete="off">
 <div aria-label="Editing format">
-<button type="button" id="html-tab" aria-pressed="true">HTML</button>
+<button type="button" id="visual-tab" aria-pressed="true">Visual builder</button>
+<button type="button" id="html-tab" aria-pressed="false">HTML</button>
 <button type="button" id="text-tab" aria-pressed="false">Plain text</button>
 </div>
-<div id="html-panel"><label for="html">HTML source</label><textarea id="html" spellcheck="false" maxlength="200000"></textarea></div>
+<div id="visual-panel">
+<p id="builder-notice" role="status">Add a block or start with a sample layout.</p>
+<button type="button" id="starter">Insert starter layout</button>
+<div class="palette" aria-label="Add content block">
+<button type="button" data-block="heading">+ Heading</button><button type="button" data-block="text">+ Text</button>
+<button type="button" data-block="image">+ Image</button><button type="button" data-block="button">+ Button</button>
+<button type="button" data-block="divider">+ Divider</button>
+</div>
+<div id="visual-blocks"></div>
+</div>
+<div id="html-panel" hidden><label for="html">HTML source</label><textarea id="html" spellcheck="false" maxlength="200000"></textarea></div>
 <div id="text-panel" hidden><label for="text">Plain-text version</label><textarea id="text" maxlength="100000"></textarea><button type="button" id="convert">Generate from HTML</button></div>
+<button class="primary" type="button" id="save-draft">Save draft</button>
+<p id="draft-feedback" role="status"></p>
 </section>
 <section aria-labelledby="preview-heading">
 <h2 id="preview-heading">Preview</h2>
@@ -33,7 +46,6 @@
 <section style="margin-top:20px" aria-labelledby="workflow-heading">
 <h2 id="workflow-heading">Campaign workflow</h2>
 <p id="workflow-status" role="status">Loading workspace…</p>
-<button type="button" id="save-draft">Save draft</button>
 <details open><summary>1. Map and review your audience</summary>
 <label for="csv">Original customer CSV (UTF-8)</label><input id="csv" type="file" accept=".csv,text/csv">
 <p id="csv-headers"></p>
@@ -93,7 +105,7 @@
 </main>
 <script nonce="{{NONCE}}">
 const byId = id => document.getElementById(id);
-let plain = false;
+let plain = false, blocks = [], autoText = true;
 const update = () => {
   byId('preview-subject').textContent = byId('subject').value || 'No subject yet';
   byId('plain-preview').textContent = byId('text').value;
@@ -101,6 +113,12 @@ const update = () => {
   draft.innerHTML = byId('html').value;
   const scrub = fragment => {
     fragment.querySelectorAll('script, iframe, object, embed, form, input, button, meta, link, base, svg, math').forEach(el => el.remove());
+    fragment.querySelectorAll('img').forEach(img => {
+      const placeholder = document.createElement('div');
+      placeholder.style.cssText = 'background:#edf5ef;border:1px dashed #a9bdb1;padding:20px;color:#315443;font:14px Arial,sans-serif';
+      placeholder.textContent = 'Image: ' + (img.alt || 'No description') + ' (external loading blocked)';
+      img.replaceWith(placeholder);
+    });
     fragment.querySelectorAll('*').forEach(el => {
       Array.from(el.attributes).forEach(a => {
         if (/^(on|src|href|action|poster|background|ping)/i.test(a.name)) el.removeAttribute(a.name);
@@ -113,29 +131,142 @@ const update = () => {
   return draft.content;
 };
 const mode = next => {
-  plain = next;
-  byId('html-tab').setAttribute('aria-pressed', String(!plain));
-  byId('text-tab').setAttribute('aria-pressed', String(plain));
-  byId('html-panel').hidden = byId('preview').hidden = plain;
-  byId('text-panel').hidden = byId('plain-preview').hidden = !plain;
+  plain = next === 'text';
+  for (const tab of ['visual','html','text']) {
+    byId(tab + '-tab').setAttribute('aria-pressed', String(tab === next));
+    byId(tab + '-panel').hidden = tab !== next;
+  }
+  byId('preview').hidden = plain;
+  byId('plain-preview').hidden = !plain;
   update();
 };
-byId('html-tab').onclick = () => mode(false);
-byId('text-tab').onclick = () => mode(true);
-['subject','html','text'].forEach(id => byId(id).addEventListener('input', update));
-byId('starter').onclick = () => {
-  if (byId('html').value.trim() && !confirm('Replace the current HTML with the starter layout?')) return;
-  byId('html').value = '<div style="max-width:600px;margin:auto;padding:24px;font-family:Arial,sans-serif;color:#142c24"><h1 style="color:#0d6440">Your headline</h1><p>Hello,</p><p>Write your message here.</p><p>Thank you,<br>Microf</p></div>';
-  mode(false);
-};
+for (const tab of ['visual','html','text']) byId(tab + '-tab').onclick = () => mode(tab);
+byId('subject').addEventListener('input', update);
+byId('html').addEventListener('input', () => { blocks = null; renderBlocks(); update(); });
+byId('text').addEventListener('input', () => { autoText = false; update(); });
 byId('convert').onclick = () => {
   if (byId('text').value.trim() && !confirm('Replace the current plain text?')) return;
   const content = update();
   content.querySelectorAll('style').forEach(el => el.remove());
   content.querySelectorAll('br,p,h1,h2,h3,li,tr').forEach(el => el.append(document.createTextNode('\n')));
   byId('text').value = content.textContent.trim();
+  autoText = false;
   update();
 };
+const names = {heading:'Heading',text:'Text',image:'Image',button:'Button',divider:'Divider'};
+const escapeHTML = str => str.replace(/[&<>"']/g, ch => ({
+  '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+})[ch]);
+const httpsURL = raw => {
+  try {
+    const url = new URL(raw);
+    return url.protocol === 'https:' && !url.username && !url.password ? url.href : '';
+  } catch { return ''; }
+};
+function buildMessage() {
+  if (!blocks) return;
+  let incomplete = false;
+  const lines = [], cells = [];
+  for (const b of blocks) {
+    const text = escapeHTML(b.text.trim()), url = httpsURL(b.url.trim()), safeURL = escapeHTML(url);
+    if (['image','button'].includes(b.kind) && (!url || !text)) { incomplete = true; continue; }
+    if (b.kind === 'heading' && text) {
+      cells.push('<h2 style="margin:0;color:#0d6440;font-size:26px;line-height:1.25">' + text + '</h2>');
+      lines.push(b.text.trim());
+    } else if (b.kind === 'text' && text) {
+      cells.push('<p style="margin:0;font-size:16px;line-height:1.55">' + text.replace(/\n/g,'<br>') + '</p>');
+      lines.push(b.text.trim());
+    } else if (b.kind === 'image') {
+      cells.push('<img src="' + safeURL + '" alt="' + text + '" width="552" style="display:block;width:100%;max-width:552px;height:auto;border:0">');
+      lines.push(b.text.trim());
+    } else if (b.kind === 'button') {
+      cells.push('<table role="presentation" cellspacing="0" cellpadding="0"><tr><td bgcolor="#0d6440" style="border-radius:6px"><a href="' + safeURL + '" style="display:inline-block;padding:12px 20px;color:#ffffff;text-decoration:none;font-weight:bold">' + text + '</a></td></tr></table>');
+      lines.push(b.text.trim() + ': ' + url);
+    } else if (b.kind === 'divider') {
+      cells.push('<hr style="border:0;border-top:1px solid #cddfd3;margin:0">');
+    }
+  }
+  byId('builder-notice').textContent = incomplete ?
+    'Incomplete images or buttons are omitted. Add their HTTPS URL and description.' :
+    'Drag the handle or use the arrow buttons to change the order.';
+  byId('html').value = cells.length ?
+    '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;margin:auto;color:#142c24;background:#ffffff;font-family:Arial,sans-serif">' +
+    cells.map(cell => '<tr><td style="padding:12px 24px">' + cell + '</td></tr>').join('') + '</table>' : '';
+  if (autoText) byId('text').value = lines.join('\n\n');
+  update();
+}
+let dragged = -1;
+function moveBlock(from, to) {
+  if (!blocks || from === to || from < 0 || to < 0 || from >= blocks.length || to >= blocks.length) return;
+  blocks.splice(to,0,blocks.splice(from,1)[0]);
+  renderBlocks(); buildMessage();
+}
+function renderBlocks() {
+  const target = byId('visual-blocks');
+  target.replaceChildren();
+  if (!blocks?.length) {
+    const empty = document.createElement('p'); empty.className = 'empty';
+    empty.textContent = blocks ? 'Your canvas is empty. Add a heading or use the starter layout.' :
+      'This draft uses custom HTML. Keep editing in the HTML tab, or start a new visual layout to replace it.';
+    target.append(empty);
+  }
+  blocks?.forEach((block, i) => {
+    const card = document.createElement('div'), head = document.createElement('div');
+    card.className = 'block'; card.dataset.index = i; head.className = 'block-head';
+    const handle = document.createElement('span');
+    handle.className = 'drag-handle'; handle.textContent = '⠿'; handle.draggable = true;
+    handle.setAttribute('aria-hidden','true'); handle.title = 'Drag to reorder';
+    handle.ondragstart = event => {
+      dragged = i; event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', String(i));
+    };
+    handle.ondragend = () => { dragged = -1; };
+    card.ondragover = event => { if (dragged >= 0) { event.preventDefault(); card.dataset.over = 'true'; } };
+    card.ondragleave = event => { if (!card.contains(event.relatedTarget)) delete card.dataset.over; };
+    card.ondrop = event => { event.preventDefault(); const from = dragged; dragged = -1; delete card.dataset.over; moveBlock(from,i); };
+    const title = document.createElement('strong'); title.textContent = names[block.kind];
+    const control = (label, display, fn, disabled = false) => {
+      const button = document.createElement('button'); button.type = 'button'; button.textContent = display;
+      button.setAttribute('aria-label', label); button.onclick = fn; button.disabled = disabled; return button;
+    };
+    head.append(handle,title,
+      control('Move ' + names[block.kind] + ' up','↑',() => moveBlock(i,i-1),i===0),
+      control('Move ' + names[block.kind] + ' down','↓',() => moveBlock(i,i+1),i===blocks.length-1),
+      control('Remove ' + names[block.kind],'Remove',() => {
+        if (block.text.trim() && !confirm('Remove this block?')) return;
+        blocks.splice(i,1); renderBlocks(); buildMessage();
+      }));
+    card.append(head);
+    const field = (key, labelText, multiline) => {
+      const label = document.createElement('label'), input = document.createElement(multiline?'textarea':'input');
+      input.id = 'block-' + i + '-' + key; label.htmlFor = input.id; label.textContent = labelText;
+      input.maxLength = key === 'url' ? 2048 : 3000; input.value = block[key];
+      input.oninput = () => { block[key] = input.value; buildMessage(); };
+      card.append(label,input);
+    };
+    if (block.kind !== 'divider') field('text', {heading:'Heading text',text:'Paragraph text',image:'Image description (alt text)',button:'Button label'}[block.kind],block.kind==='text');
+    if (['image','button'].includes(block.kind)) field('url',block.kind==='image'?'Image HTTPS URL':'Destination HTTPS URL',false);
+    target.append(card);
+  });
+}
+function startVisual() {
+  if (blocks !== null) return true;
+  if (!confirm('Replace the custom HTML with a visual layout?')) return false;
+  blocks = []; autoText = true; return true;
+}
+document.querySelectorAll('[data-block]').forEach(button => button.onclick = () => {
+  if (!startVisual()) return;
+  if (blocks.length >= 40) { byId('builder-notice').textContent = 'A draft can contain up to 40 blocks.'; return; }
+  const kind = button.dataset.block;
+  blocks.push({kind,text:'',url:''}); renderBlocks(); buildMessage();
+  byId('block-' + (blocks.length-1) + '-text')?.focus();
+});
+byId('starter').onclick = () => {
+  if (blocks === null ? !startVisual() : blocks.length && !confirm('Replace the current visual layout?')) return;
+  blocks = [{kind:'heading',text:'Your headline',url:''},
+            {kind:'text',text:'Hello,\n\nWrite your message here.\n\nThank you,\nMicrof',url:''}];
+  autoText = true; renderBlocks(); buildMessage(); mode('visual');
+};
+renderBlocks();
 update();
 
 const prefix = '/api/customer-communications';
@@ -160,7 +291,14 @@ async function api(path, payload) {
   return response.json();
 }
 const draft = () => ({subject:value('subject'), html:value('html'), text:value('text')});
-const load = msg => { for (const id of ['subject','html','text']) byId(id).value = msg[id]; update(); };
+const load = (msg, design = null) => {
+  for (const id of ['subject','html','text']) byId(id).value = msg[id];
+  blocks = design?.blocks ?? (msg.html ? null : []);
+  autoText = design?.autoText ?? !msg.text;
+  renderBlocks();
+  if (blocks?.length) buildMessage();
+  mode(blocks ? 'visual' : 'html');
+};
 const fields = {email:'Email address',account:'Account identifier',opt_out:'Opt-out flag',privacy_type:'Privacy form type'};
 for (const [key, label] of Object.entries(fields)) {
   const wrapper = document.createElement('div'), caption = document.createElement('label'), input = document.createElement('input');
@@ -221,8 +359,9 @@ byId('csv').onchange = async () => {
   show('csv-headers', file ? 'Header preview: ' + (await file.slice(0,4096).text()).split(/\r?\n/)[0] : '');
 };
 action('save-draft', async () => {
-  const result = await api('/workspace',{revision,draft:draft(),variants,decisions});
-  revision = result.revision; show('workflow-status','Draft saved.');
+  const result = await api('/workspace',{revision,draft:draft(),variants,decisions,
+    design:blocks === null ? null : {blocks,autoText}});
+  revision = result.revision; show('workflow-status','Draft saved.'); show('draft-feedback','Draft saved.');
 });
 action('import-audience', async () => {
   const file = byId('csv').files[0];
@@ -238,6 +377,8 @@ action('audience-next', () => { if ((page+1)*25 < rows.length) page++; renderPag
 action('assign-content', () => {
   const kind = value('privacy-kind');
   if (!kind) throw Error('Select a privacy form type.');
+  if (blocks?.some(b => ['image','button'].includes(b.kind) && (!httpsURL(b.url.trim()) || !b.text.trim())))
+    throw Error('Complete or remove incomplete image and button blocks before assigning this design.');
   variants[kind] = draft(); show('assigned','Assigned: ' + Object.keys(variants).join(', '));
 });
 action('load-content', () => {
@@ -274,7 +415,7 @@ action('review-prev', () => { if (review) { reviewPage = Math.max(0,reviewPage-1
 action('review-next', () => { if (review && (reviewPage+1)*25 < review.recipients.length) { reviewPage++; renderPage('review-rows',review.recipients,reviewPage); } });
 action('preview-variant', () => {
   const content = review?.variants[value('review-variant')];
-  if (content && confirm('Show this immutable staged variant in the editor preview? This replaces unsaved editor text.')) { load(content); mode(false); byId('editor-heading').scrollIntoView(); }
+  if (content && confirm('Show this immutable staged variant in the editor preview? This replaces unsaved editor text.')) { load(content); byId('editor-heading').scrollIntoView(); }
 });
 action('internal-test', async () => {
   const recipient = value('test-recipient'), variant = value('review-variant');
@@ -313,7 +454,7 @@ async function reconcile(decision) {
 action('reconcile-events', () => reconcile('signed_events'));
 action('close-unknown', () => reconcile('close_unknown'));
 api('/workspace').then(result => {
-  setAudience(result); if (result.draft) load(result.draft); show('workflow-status','Workspace loaded.');
+  setAudience(result); if (result.draft) load(result.draft,result.design); show('workflow-status','Workspace loaded.');
 }).catch(error => show('workflow-status',error.message));
 </script>
 </html>

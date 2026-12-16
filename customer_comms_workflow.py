@@ -24,6 +24,23 @@ def message(value):
     return value
 
 
+def editor_design(value):
+    if value is None:
+        return None
+    if (not isinstance(value, dict) or set(value) != {"blocks", "autoText"}
+            or type(value["autoText"]) is not bool or not isinstance(value["blocks"], list)
+            or len(value["blocks"]) > 40):
+        raise ValueError("Invalid visual layout")
+    for block in value["blocks"]:
+        if (not isinstance(block, dict) or set(block) != {"kind", "text", "url"}
+                or not isinstance(block["kind"], str)
+                or block["kind"] not in {"heading", "text", "image", "button", "divider"}
+                or not isinstance(block["text"], str) or len(block["text"]) > 3000
+                or not isinstance(block["url"], str) or len(block["url"]) > 2048):
+            raise ValueError("Invalid visual block")
+    return value
+
+
 async def read_json(request, limit):
     origin = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
     if not origin or request.headers.get("origin") != origin:
@@ -90,6 +107,7 @@ def install_workflow(app, require_editor):
             if body.get("revision") != revision:
                 raise ValueError("Workspace changed in another tab. Reload before saving.")
             data["draft"] = message(body.get("draft"))
+            data["design"] = editor_design(body.get("design"))
             if "variants" in body or "decisions" in body:
                 variants, decisions = body.get("variants"), body.get("decisions")
                 if (not isinstance(variants, dict) or not isinstance(decisions, dict)
