@@ -1,0 +1,180 @@
+"""Authenticated workspace, audience review, and explicit send approval."""
+import json
+import os
+import sqlite3
+import uuid
+from pathlib import Path
+
+from fastapi import HTTPException, Request
+from starlette.concurrency import run_in_threadpool
+
+from customer_comms import approved_snapshot, email_valid, review_csv, sendgrid_payload
+from customer_comms_queue import Queue
+from customer_comms_sendgrid import submit
+
+PREFIX = "/api/customer-communications"
+LIMITS = {"subject": 250, "text": 100000, "html": 200000}
+
+
+def message(value):
+    if not isinstance(value, dict) or set(value) != set(LIMITS):
+        raise ValueError("Supply subject, plain text and HTML")
+    if any(not isinstance(value[k], str) or len(value[k]) > n for k, n in LIMITS.items()):
+        raise ValueError("Message exceeds its format or length limits")
+    return value
+
+
+async def read_json(request, limit):
+    origin = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
+    if not origin or request.headers.get("origin") != origin:
+        raise HTTPException(403, "Same-origin request required")
+    if request.headers.get("content-type", "").split(";")[0].strip() != "application/json":
+        raise HTTPException(415)
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > limit:
+            raise HTTPException(413)
+        raw.extend(chunk)
+    try:
+        data = json.loads(raw)
+    except (ValueError, RecursionError):
+        raise HTTPException(400, "Invalid request") from None
+    if not isinstance(data, dict):
+        raise HTTPException(400, "Invalid request")
+    return data
+
+
+def storage():
+    root = Path(os.getenv("CUSTOMER_COMMS_DATA_DIR", ""))
+    if not root.is_absolute() or not root.is_dir() or root.stat().st_mode & 0o077:
+        raise HTTPException(503, "Private campaign storage unavailable")
+    return Queue(root / "campaigns.sqlite")
+
+
+def checked(call, *args):
+    try:
+        return call(*args)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from None
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    except sqlite3.IntegrityError:
+        raise HTTPException(409, "This exact campaign was already staged") from None
+
+
+def install_workflow(app, require_editor):
+    @app.middleware("http")
+    async def private_responses(request, call_next):
+        response = await call_next(request)
+        if request.url.path.startswith(PREFIX + "/"):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.get(PREFIX + "/workspace")
+    def workspace(request: Request):
+        owner = require_editor(request)
+        revision, data = storage().workspace(owner)
+        return {"revision": revision, **data}
+
+    @app.post(PREFIX + "/workspace")
+    async def save(request: Request):
+        owner = require_editor(request)
+        body = await read_json(request, 8_000_000)
+        def save_draft():
+            queue = storage()
+            revision, data = queue.workspace(owner)
+            if body.get("revision") != revision:
+                raise ValueError("Workspace changed in another tab. Reload before saving.")
+            data["draft"] = message(body.get("draft"))
+            if "variants" in body or "decisions" in body:
+                variants, decisions = body.get("variants"), body.get("decisions")
+                if (not isinstance(variants, dict) or not isinstance(decisions, dict)
+                        or len(variants) > 100 or len(decisions) > 50000
+                        or any(not isinstance(v, list) or any(type(n) is not int for n in v)
+                               for v in decisions.values())):
+                    raise ValueError("Invalid draft variants or duplicate selections")
+                data["variants"] = {k: message(v) for k, v in variants.items()}
+                data["decisions"] = decisions
+            return {"revision": queue.save_workspace(owner, revision, data)}
+        return await run_in_threadpool(checked, save_draft)
+
+    @app.post(PREFIX + "/audience")
+    async def audience(request: Request):
+        owner = require_editor(request)
+        body = await read_json(request, 25_000_000)
+        def review():
+            queue = storage()
+            revision, data = queue.workspace(owner)
+            if body.get("revision") != revision:
+                raise ValueError("Workspace changed in another tab. Reload before importing.")
+            raw, mapping = body.get("csv"), body.get("mapping")
+            flags = [body.get(name) for name in ("opted_in", "opted_out")]
+            if (not isinstance(raw, str) or not isinstance(mapping, dict)
+                    or not all(isinstance(value, str) for value in mapping.values())
+                    or not all(isinstance(group, list) and len(group) <= 25 and
+                               all(isinstance(item, str) and len(item) <= 128 for item in group)
+                               for group in flags)):
+                raise ValueError("Invalid CSV mapping or preference flags")
+            try:
+                encoded = raw.encode()
+            except UnicodeError:
+                raise ValueError("Invalid CSV encoding") from None
+            rows, summary = review_csv(encoded, mapping, opted_in=flags[0], opted_out=flags[1])
+            data.update(rows=rows, summary=summary)
+            data.pop("variants", None)
+            data.pop("decisions", None)
+            return {"revision": queue.save_workspace(owner, revision, data), "rows": rows, "summary": summary}
+        return await run_in_threadpool(checked, review)
+
+    @app.post(PREFIX + "/stage")
+    async def stage(request: Request):
+        owner = require_editor(request)
+        body = await read_json(request, 8_000_000)
+        def stage_review():
+            queue = storage()
+            revision, data = queue.workspace(owner)
+            variants, decisions = body.get("variants"), body.get("decisions")
+            sender = os.getenv("CUSTOMER_COMMS_SENDER", "")
+            if (body.get("revision") != revision or not data.get("rows")
+                    or not isinstance(variants, dict) or not isinstance(decisions, dict)):
+                raise ValueError("Load the current audience and supply variant and duplicate decisions")
+            if body.get("no_attachments_required") is not True:
+                raise ValueError("Confirm that none of the included privacy types requires an attachment")
+            snapshot, digest = approved_snapshot(data["rows"], decisions,
+                                                 {k: message(v) for k, v in variants.items()}, sender)
+            return {"campaign": queue.stage(snapshot, digest, owner)}
+        return await run_in_threadpool(checked, stage_review)
+
+    @app.get(PREFIX + "/review/{campaign}")
+    def campaign_review(campaign: str, request: Request):
+        owner = require_editor(request)
+        return checked(storage().campaign_review, campaign, owner)
+
+    @app.post(PREFIX + "/review/{campaign}/test")
+    async def internal_test(campaign: str, request: Request):
+        owner = require_editor(request)
+        body = await read_json(request, 4096)
+        key = os.getenv("SENDGRID_API_KEY", "")
+        allowed = {e.strip().casefold() for e in os.getenv("CUSTOMER_COMMS_TEST_ALLOWLIST", "").split(",")}
+        recipient, variant = body.get("recipient"), body.get("variant")
+        if (os.getenv("CUSTOMER_COMMS_INTERNAL_TEST_ENABLED") != "1" or not key
+                or not isinstance(recipient, str) or not email_valid(recipient)
+                or not recipient.casefold().endswith("@microf.com") or recipient.casefold() not in allowed):
+            raise HTTPException(403, "Internal test not enabled for this mailbox")
+        if body.get("confirm") is not True or not isinstance(variant, str):
+            raise HTTPException(422, "Explicit confirmation and a variant are required")
+        queue = await run_in_threadpool(storage)
+        sender, content = await run_in_threadpool(checked, queue.reserve_test, campaign, owner, variant)
+        payload = sendgrid_payload(sender, content, [{"email": recipient, "message_id": uuid.uuid4().hex}],
+                                   sandbox=False)
+        status, _ = await submit(payload, key, live_enabled=True)
+        state = await run_in_threadpool(queue.finish_test, campaign, variant, status)
+        return {"state": state}
+
+    @app.post(PREFIX + "/review/{campaign}/approve")
+    async def approve(campaign: str, request: Request):
+        owner = require_editor(request)
+        body = await read_json(request, 4096)
+        await run_in_threadpool(lambda: checked(storage().approve_reviewed, campaign,
+                                                body.get("digest"), owner, body.get("confirm")))
+        return {"state": "approved"}

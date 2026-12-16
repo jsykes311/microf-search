@@ -33,6 +33,13 @@ class Queue:
                     kind TEXT NOT NULL, occurred INTEGER NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS delivery_message ON delivery_event(message);
+                CREATE TABLE IF NOT EXISTS workspace (
+                    owner TEXT PRIMARY KEY, revision INTEGER NOT NULL, data TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS internal_test (
+                    campaign TEXT NOT NULL REFERENCES campaign(id), variant TEXT NOT NULL,
+                    state TEXT NOT NULL, PRIMARY KEY(campaign,variant)
+                );
             """)
 
     @contextmanager
@@ -183,3 +190,70 @@ class Queue:
                  LIMIT 1) AS delivery
                 FROM message m WHERE m.campaign=? ORDER BY row_no
             """, (campaign,))]
+
+    def workspace(self, owner):
+        with self.tx() as db:
+            row = db.execute("SELECT revision,data FROM workspace WHERE owner=?", (owner,)).fetchone()
+        return (row[0], json.loads(row[1])) if row else (0, {})
+
+    def save_workspace(self, owner, revision, data):
+        with self.tx() as db:
+            db.execute("INSERT OR IGNORE INTO workspace VALUES (?,0,'{}')", (owner,))
+            changed = db.execute("UPDATE workspace SET revision=revision+1,data=? WHERE owner=? AND revision=?",
+                                 (json.dumps(data), owner, revision))
+            if not changed.rowcount:
+                raise ValueError("Workspace changed in another tab. Reload before saving.")
+        return revision + 1
+
+    @staticmethod
+    def owned_campaign(db, campaign, owner):
+        row = db.execute("""SELECT c.* FROM campaign c JOIN audit a ON a.campaign=c.id
+                            WHERE c.id=? AND a.actor=? AND a.action='staged'""",
+                         (campaign, owner)).fetchone()
+        if not row:
+            raise LookupError("Campaign not found")
+        return row
+
+    def campaign_review(self, campaign, owner):
+        with self.tx() as db:
+            row = self.owned_campaign(db, campaign, owner)
+            tests = dict(db.execute("SELECT variant,state FROM internal_test WHERE campaign=?",
+                                    (campaign,)).fetchall())
+            return dict(digest=row["digest"], state=row["state"], tests=tests,
+                        **json.loads(row["snapshot"]))
+
+    def reserve_test(self, campaign, owner, variant):
+        with self.tx() as db:
+            row = self.owned_campaign(db, campaign, owner)
+            data = json.loads(row["snapshot"])
+            if row["state"] != "review" or variant not in data["variants"]:
+                raise ValueError("Test requires a staged content variant")
+            result = db.execute("INSERT OR IGNORE INTO internal_test VALUES (?,?,'uncertain')",
+                                (campaign, variant))
+            if not result.rowcount:
+                raise ValueError("Test already attempted; review its result before doing anything else.")
+            self.audit(db, campaign, owner, "internal_test_reserved")
+            return data["sender"], data["variants"][variant]
+
+    def finish_test(self, campaign, variant, status):
+        state = "accepted" if status == 202 else (
+            "rejected" if isinstance(status, int) and 400 <= status < 500 else "uncertain")
+        with self.tx() as db:
+            db.execute("UPDATE internal_test SET state=? WHERE campaign=? AND variant=?",
+                       (state, campaign, variant))
+            self.audit(db, campaign, "system", "internal_test_" + state)
+        return state
+
+    def approve_reviewed(self, campaign, digest, owner, confirmed):
+        if confirmed is not True:
+            raise ValueError("Explicit approval required")
+        with self.tx() as db:
+            row = self.owned_campaign(db, campaign, owner)
+            accepted = {r[0] for r in db.execute(
+                "SELECT variant FROM internal_test WHERE campaign=? AND state='accepted'", (campaign,))}
+            if row["digest"] != digest or row["state"] != "review":
+                raise ValueError("Reviewed snapshot changed or already approved")
+            if accepted != set(json.loads(row["snapshot"])["variants"]):
+                raise ValueError("An accepted internal test is required for each variant")
+            db.execute("UPDATE campaign SET state='approved' WHERE id=?", (campaign,))
+            self.audit(db, campaign, owner, "approved")

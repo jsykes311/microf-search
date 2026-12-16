@@ -30,6 +30,51 @@
 <p>External images and links are disabled in preview. Review both versions before use.</p>
 </section>
 </div>
+<section style="margin-top:20px" aria-labelledby="workflow-heading">
+<h2 id="workflow-heading">Campaign workflow</h2>
+<p id="workflow-status" role="status">Loading workspace…</p>
+<button type="button" id="save-draft">Save draft</button>
+<details open><summary>1. Map and review your audience</summary>
+<label for="csv">Original customer CSV (UTF-8)</label><input id="csv" type="file" accept=".csv,text/csv">
+<p id="csv-headers"></p>
+<div class="grid" id="mapping"></div>
+<label for="opt-in">CSV values that mean opted in (comma separated)</label><input id="opt-in">
+<label for="opt-out">CSV values that mean opted out (comma separated)</label><input id="opt-out">
+<button type="button" id="import-audience">Review CSV</button>
+<pre id="audience-summary"></pre>
+<div id="duplicate-controls" hidden>
+<p>For each shared address, explicitly select the eligible source rows or hold the entire address. Conflicting opt-out preferences cannot be overridden.</p>
+<label for="duplicate">Shared address</label><select id="duplicate"></select>
+<div id="duplicate-rows"></div>
+<button type="button" id="save-duplicate">Apply selection</button>
+<button type="button" id="hold-duplicates">Hold all unresolved shared addresses</button>
+</div>
+<button type="button" id="audience-prev">Previous page</button><button type="button" id="audience-next">Next page</button>
+<pre id="audience-rows"></pre>
+</details>
+<details open><summary>2. Assign content and stage review</summary>
+<p>Assign the editor content separately to each included privacy form type. Attachments are not supported in this version. Do not approve a notice that requires an attachment.</p>
+<label for="privacy-kind">Privacy form type</label><select id="privacy-kind"></select>
+<button type="button" id="assign-content">Assign current editor content</button>
+<button type="button" id="load-content">Load assigned content into editor</button>
+<p id="assigned"></p>
+<label><input style="width:auto" type="checkbox" id="no-attachments"> None of the included privacy types requires an attachment for this campaign.</label>
+<button type="button" id="stage">Stage immutable campaign review</button>
+<label for="campaign-id">Staged campaign ID</label><input id="campaign-id" maxlength="32" autocomplete="off">
+<button type="button" id="load-review">Open review</button>
+<pre id="review-summary"></pre>
+<button type="button" id="review-prev">Previous recipient page</button><button type="button" id="review-next">Next recipient page</button>
+<pre id="review-rows"></pre>
+<label for="review-variant">Staged privacy variant</label><select id="review-variant"></select>
+<button type="button" id="preview-variant">Preview staged content</button>
+</details>
+<details><summary>3. Internal test and explicit approval</summary>
+<label for="test-recipient">Allowlisted Microf internal test mailbox</label><input type="email" id="test-recipient" autocomplete="off">
+<button type="button" id="internal-test">Send internal test for selected variant</button>
+<label><input style="width:auto" type="checkbox" id="approve-confirm"> I reviewed the exact sender, recipients, and content, and approve this campaign for live sending.</label>
+<button type="button" id="approve">Approve reviewed campaign</button>
+</details>
+</section>
 </main>
 <script nonce="{{NONCE}}">
 const byId = id => document.getElementById(id);
@@ -77,5 +122,149 @@ byId('convert').onclick = () => {
   update();
 };
 update();
+
+const prefix = '/api/customer-communications';
+let revision = 0, rows = [], page = 0, reviewPage = 0, review = null, reviewId = '';
+let variants = Object.create(null), decisions = Object.create(null), groups = new Map();
+const value = id => byId(id).value;
+const show = (id, text) => { byId(id).textContent = text; };
+const action = (id, fn) => { byId(id).onclick = async () => {
+  const control = byId(id);
+  control.disabled = true;
+  try { await fn(); } catch (error) { show('workflow-status', error.message); }
+  finally { control.disabled = false; }
+}; };
+async function api(path, payload) {
+  const response = await fetch(prefix + path, payload === undefined ? {cache:'no-store'} : {
+    method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload), cache:'no-store'
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({}));
+    throw Error(typeof error.detail === 'string' ? error.detail : 'Request failed (' + response.status + ').');
+  }
+  return response.json();
+}
+const draft = () => ({subject:value('subject'), html:value('html'), text:value('text')});
+const load = msg => { for (const id of ['subject','html','text']) byId(id).value = msg[id]; update(); };
+const fields = {email:'Email address',account:'Account identifier',opt_out:'Opt-out flag',privacy_type:'Privacy form type'};
+for (const [key, label] of Object.entries(fields)) {
+  const wrapper = document.createElement('div'), caption = document.createElement('label'), input = document.createElement('input');
+  input.id = 'map-' + key;
+  caption.htmlFor = input.id;
+  caption.textContent = label + ' column header';
+  wrapper.append(caption, input);
+  byId('mapping').append(wrapper);
+}
+
+const optionList = (id, options) => byId(id).replaceChildren(...options.map(name => new Option(name, name)));
+const rowText = r => [r.row, r.email, r.account, r.privacy_type, r.preference,
+  r.valid === false ? 'invalid' : '', r.duplicate ? 'duplicate' : '', r.conflict ? 'conflict' : ''].filter(Boolean).join(' | ');
+const renderPage = (id, items, n) => show(id, items.length ?
+  'Rows ' + (n * 25 + 1) + '–' + Math.min((n + 1) * 25,items.length) + ' of ' + items.length + '\n\n' +
+  items.slice(n * 25, (n + 1) * 25).map(rowText).join('\n') : 'No rows');
+function duplicateRows() {
+  const email = value('duplicate'), target = byId('duplicate-rows');
+  target.replaceChildren();
+  const group = groups.get(email) || [];
+  for (const r of group) {
+    const label = document.createElement('label'), box = document.createElement('input');
+    box.type = 'checkbox'; box.value = r.row; box.style.width = 'auto';
+    box.disabled = !r.valid || !r.account || !r.privacy_type || group.some(x => x.preference !== 'in');
+    box.checked = (decisions[email] || []).includes(r.row);
+    label.append(box, ' ' + rowText(r));
+    target.append(label);
+  }
+}
+function setAudience(result) {
+  revision = result.revision; rows = result.rows || []; page = 0;
+  decisions = Object.assign(Object.create(null),result.decisions || {});
+  variants = Object.assign(Object.create(null),result.variants || {}); groups = new Map();
+  for (const row of rows) if (row.duplicate) {
+    const key = row.email.toLowerCase();
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(row);
+  }
+  show('audience-summary', result.summary ? JSON.stringify(result.summary, null, 2) : 'No audience imported');
+  optionList('privacy-kind', [...new Set(rows.map(r => r.privacy_type).filter(Boolean))]);
+  optionList('duplicate', [...groups.keys()]);
+  byId('duplicate-controls').hidden = !groups.size;
+  show('assigned', Object.keys(variants).length ? 'Assigned: ' + Object.keys(variants).join(', ') : '');
+  duplicateRows(); renderPage('audience-rows', rows, page);
+}
+byId('duplicate').onchange = duplicateRows;
+action('save-duplicate', () => {
+  decisions[value('duplicate')] = [...byId('duplicate-rows').querySelectorAll('input:checked:not(:disabled)')].map(x => Number(x.value));
+  show('workflow-status', Object.keys(decisions).length + ' of ' + groups.size + ' shared addresses resolved.');
+});
+action('hold-duplicates', () => {
+  if (!confirm('Exclude every unresolved shared address from this campaign?')) return;
+  for (const email of groups.keys()) if (!(email in decisions)) decisions[email] = [];
+  duplicateRows(); show('workflow-status', 'Unresolved shared addresses are held.');
+});
+byId('csv').onchange = async () => {
+  const file = byId('csv').files[0];
+  show('csv-headers', file ? 'Header preview: ' + (await file.slice(0,4096).text()).split(/\r?\n/)[0] : '');
+};
+action('save-draft', async () => {
+  const result = await api('/workspace',{revision,draft:draft(),variants,decisions});
+  revision = result.revision; show('workflow-status','Draft saved.');
+});
+action('import-audience', async () => {
+  const file = byId('csv').files[0];
+  if (!file || file.size > 12 * 1024 * 1024) throw Error('Choose a CSV no larger than 12 MB.');
+  const mapping = Object.fromEntries(Object.keys(fields).map(key => [key,value('map-' + key)]));
+  const flagList = id => value(id).split(',').map(v => v.trim()).filter(Boolean);
+  const csv = new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer());
+  setAudience(await api('/audience',{revision,csv,mapping,opted_in:flagList('opt-in'),opted_out:flagList('opt-out')}));
+  show('workflow-status','Mapped audience saved for review.');
+});
+action('audience-prev', () => { page = Math.max(0,page - 1); renderPage('audience-rows',rows,page); });
+action('audience-next', () => { if ((page+1)*25 < rows.length) page++; renderPage('audience-rows',rows,page); });
+action('assign-content', () => {
+  const kind = value('privacy-kind');
+  if (!kind) throw Error('Select a privacy form type.');
+  variants[kind] = draft(); show('assigned','Assigned: ' + Object.keys(variants).join(', '));
+});
+action('load-content', () => {
+  const content = variants[value('privacy-kind')];
+  if (content && confirm('Replace the editor fields with assigned content?')) load(content);
+});
+async function openReview(id) {
+  if (!/^[a-f0-9]{32}$/.test(id)) throw Error('Enter a valid staged campaign ID.');
+  review = await api('/review/' + id); reviewId = id; reviewPage = 0;
+  byId('approve-confirm').checked = false;
+  optionList('review-variant',Object.keys(review.variants));
+  const contents = Object.entries(review.variants).map(([kind,msg]) => kind + ': ' + msg.subject + ' (test: ' + (review.tests[kind] || 'not run') + ')');
+  show('review-summary',['Sender: ' + review.sender,'Recipients: ' + review.recipients.length,
+    'State: ' + review.state,...contents].join('\n'));
+  renderPage('review-rows',review.recipients,reviewPage);
+}
+action('stage', async () => {
+  const result = await api('/stage',{revision,variants,decisions,no_attachments_required:byId('no-attachments').checked});
+  byId('campaign-id').value = result.campaign; await openReview(result.campaign);
+  show('workflow-status','Staged for review. No email sent.');
+});
+action('load-review', () => openReview(value('campaign-id')));
+action('review-prev', () => { if (review) { reviewPage = Math.max(0,reviewPage-1); renderPage('review-rows',review.recipients,reviewPage); } });
+action('review-next', () => { if (review && (reviewPage+1)*25 < review.recipients.length) { reviewPage++; renderPage('review-rows',review.recipients,reviewPage); } });
+action('preview-variant', () => {
+  const content = review?.variants[value('review-variant')];
+  if (content && confirm('Show this immutable staged variant in the editor preview? This replaces unsaved editor text.')) { load(content); mode(false); byId('editor-heading').scrollIntoView(); }
+});
+action('internal-test', async () => {
+  const recipient = value('test-recipient'), variant = value('review-variant');
+  if (!reviewId || !recipient || !variant || !confirm('Send a real internal test to ' + recipient + '?')) return;
+  const result = await api('/review/' + reviewId + '/test',{recipient,variant,confirm:true});
+  await openReview(reviewId); show('workflow-status','Internal test: ' + result.state + '. Acceptance is not delivery.');
+});
+action('approve', async () => {
+  if (!reviewId || !byId('approve-confirm').checked) throw Error('Open a staged review and explicitly confirm it.');
+  if (!confirm('Approve this exact campaign for live sending?')) return;
+  await api('/review/' + reviewId + '/approve',{digest:review.digest,confirm:true});
+  await openReview(reviewId); show('workflow-status','Campaign approved.');
+});
+api('/workspace').then(result => {
+  setAudience(result); if (result.draft) load(result.draft); show('workflow-status','Workspace loaded.');
+}).catch(error => show('workflow-status',error.message));
 </script>
 </html>

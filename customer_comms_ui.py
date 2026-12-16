@@ -13,6 +13,7 @@ from starlette.concurrency import run_in_threadpool
 from customer_comms import authorized
 from customer_comms_events import MAX_BODY, verified_events
 from customer_comms_queue import Queue
+from customer_comms_workflow import install_workflow
 
 WEBHOOK = "/webhook/customer-comms/sendgrid"
 
@@ -27,12 +28,16 @@ def install_customer_comms(app, session_email, identity_ready):
     def require_editor(request):
         if not active():
             raise HTTPException(404)
-        if not authorized(session_email(request), enabled=True,
+        email = session_email(request)
+        if not authorized(email, enabled=True,
                           service=os.getenv("RENDER_SERVICE_ID"),
                           target=os.getenv("CUSTOMER_COMMS_SERVICE_ID"),
                           identity_ready=identity_ready,
                           allowlist=os.getenv("CUSTOMER_COMMS_ALLOWLIST", "")):
             raise HTTPException(403)
+        return email.casefold()
+
+    install_workflow(app, require_editor)
 
     @app.get("/customer-communications", include_in_schema=False)
     async def editor(request: Request):
@@ -43,7 +48,7 @@ def install_customer_comms(app, session_email, identity_ready):
             "Cache-Control": "no-store",
             "Referrer-Policy": "no-referrer",
             "Content-Security-Policy": f"default-src 'none'; script-src 'nonce-{nonce}'; "
-            "style-src 'unsafe-inline'; frame-src 'self' about:; frame-ancestors 'none'; base-uri 'none'",
+            "style-src 'unsafe-inline'; connect-src 'self'; frame-src 'self' about:; frame-ancestors 'none'; base-uri 'none'",
         })
 
     @app.post(WEBHOOK, include_in_schema=False)
