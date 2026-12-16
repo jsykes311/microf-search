@@ -15,6 +15,14 @@ MAX_ROWS = 50000
 ADDRESS = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
 
 
+def authorized(email, *, enabled, service, target, identity_ready, allowlist):
+    """Use a real session identity; never accept the app's dev-mode identity."""
+    members = {entry.strip().casefold() for entry in allowlist.split(",") if entry.strip()}
+    return bool(enabled is True and identity_ready is True and service and target
+                and service == target and email and email_valid(email)
+                and email.casefold() in members)
+
+
 def email_valid(value):
     if len(value) > 254 or not ADDRESS.fullmatch(value):
         return False

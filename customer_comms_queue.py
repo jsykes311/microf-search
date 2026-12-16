@@ -1,0 +1,162 @@
+"""Durable, single-instance queue. An interrupted request is never replayed."""
+
+import json
+import sqlite3
+import time
+import uuid
+from contextlib import contextmanager
+
+from customer_comms import sendgrid_payload
+
+
+class Queue:
+    def __init__(self, path):
+        self.path = path
+        with self.tx() as db:
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS campaign (
+                    id TEXT PRIMARY KEY, digest TEXT NOT NULL UNIQUE,
+                    snapshot TEXT NOT NULL, state TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS message (
+                    id TEXT PRIMARY KEY, campaign TEXT NOT NULL REFERENCES campaign(id),
+                    row_no INTEGER NOT NULL, email TEXT NOT NULL, variant TEXT NOT NULL,
+                    state TEXT NOT NULL, attempt TEXT, attempts INTEGER DEFAULT 0,
+                    after INTEGER DEFAULT 0, UNIQUE(campaign, row_no)
+                );
+                CREATE TABLE IF NOT EXISTS audit (
+                    id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, campaign TEXT NOT NULL,
+                    actor TEXT NOT NULL, action TEXT NOT NULL
+                );
+            """)
+
+    @contextmanager
+    def tx(self):
+        db = sqlite3.connect(self.path, timeout=10)
+        db.row_factory = sqlite3.Row
+        try:
+            db.execute("PRAGMA foreign_keys=ON")
+            db.execute("BEGIN IMMEDIATE")
+            yield db
+            db.commit()
+        except BaseException:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    @staticmethod
+    def audit(db, campaign, actor, action):
+        db.execute("INSERT INTO audit(ts,campaign,actor,action) VALUES (?,?,?,?)",
+                   (int(time.time()), campaign, actor, action))
+
+    def stage(self, snapshot, digest, actor):
+        import hashlib
+        if hashlib.sha256(snapshot.encode()).hexdigest() != digest:
+            raise ValueError("Snapshot digest mismatch")
+        data = json.loads(snapshot)
+        campaign = uuid.uuid4().hex
+        with self.tx() as db:
+            db.execute("INSERT INTO campaign VALUES (?,?,?,?)",
+                       (campaign, digest, snapshot, "review"))
+            db.executemany(
+                """INSERT INTO message(id,campaign,row_no,email,variant,state)
+                   VALUES(?,?,?,?,?,'queued')""",
+                [(uuid.uuid4().hex, campaign, r["row"], r["email"], r["privacy_type"])
+                 for r in data["recipients"]],
+            )
+            self.audit(db, campaign, actor, "staged")
+        return campaign
+
+    def approve(self, campaign, digest, actor, *, confirmed):
+        if confirmed is not True or not actor:
+            raise ValueError("Explicit approval required")
+        with self.tx() as db:
+            change = db.execute("""UPDATE campaign SET state='approved'
+                WHERE id=? AND digest=? AND state='review'""", (campaign, digest))
+            if change.rowcount != 1:
+                raise ValueError("Review snapshot changed or already approved")
+            self.audit(db, campaign, actor, "approved")
+
+    def pause(self, campaign, actor, *, resume=False):
+        old, new = ("paused", "approved") if resume else ("approved", "paused")
+        with self.tx() as db:
+            change = db.execute("UPDATE campaign SET state=? WHERE id=? AND state=?",
+                                (new, campaign, old))
+            if change.rowcount != 1:
+                raise ValueError("Invalid campaign transition")
+            self.audit(db, campaign, actor, "resumed" if resume else "paused")
+
+    def recover_on_startup(self):
+        """Call once, only after acquiring the exclusive worker lock."""
+        with self.tx() as db:
+            campaigns = db.execute("SELECT DISTINCT campaign FROM message WHERE state='sending'").fetchall()
+            db.execute("UPDATE message SET state='uncertain' WHERE state='sending'")
+            for row in campaigns:
+                db.execute("UPDATE campaign SET state='paused' WHERE id=?", (row[0],))
+                self.audit(db, row[0], "worker", "paused_after_interrupted_request")
+
+    def claim(self):
+        """Atomically reserve one bounded, single-variant batch."""
+        now = int(time.time())
+        with self.tx() as db:
+            if db.execute("SELECT 1 FROM message WHERE state='sending' LIMIT 1").fetchone():
+                return None
+            first = db.execute("""SELECT m.campaign,m.variant,c.snapshot FROM message m
+                JOIN campaign c ON c.id=m.campaign
+                WHERE c.state='approved' AND m.state='queued' AND m.after<=?
+                ORDER BY m.after,m.row_no LIMIT 1""", (now,)).fetchone()
+            if first is None:
+                return None
+            rows = db.execute("""SELECT * FROM message WHERE campaign=? AND variant=?
+                AND state='queued' AND after<=? ORDER BY row_no LIMIT 100""",
+                (first["campaign"], first["variant"], now)).fetchall()
+            recipients, seen = [], set()
+            for row in rows:
+                email = row["email"].casefold()
+                if email not in seen:
+                    recipients.append({"email": row["email"], "message_id": row["id"]})
+                    seen.add(email)
+                if len(recipients) == 50:
+                    break
+            data = json.loads(first["snapshot"])
+            payload = sendgrid_payload(data["sender"], data["variants"][first["variant"]],
+                                       recipients, sandbox=False)
+            attempt = uuid.uuid4().hex
+            db.executemany("""UPDATE message SET state='sending',attempt=?,attempts=attempts+1
+                            WHERE id=? AND state='queued'""",
+                           [(attempt, r["message_id"]) for r in recipients])
+            return attempt, payload
+
+    def finish(self, attempt, status, retry_after=0):
+        """Only explicit 429 rejections may be retried; unknown outcomes are held."""
+        with self.tx() as db:
+            rows = db.execute("SELECT DISTINCT campaign FROM message WHERE attempt=? AND state='sending'",
+                              (attempt,)).fetchall()
+            if not rows:
+                return
+            campaign = rows[0][0]
+            if status == 202:
+                state = "accepted"
+            elif status == 429:
+                state = "rate_limited"
+                db.execute("""UPDATE message SET state='queued', after=?
+                    WHERE attempt=? AND state='sending' AND attempts<4""",
+                    (int(time.time()) + min(900, max(30, retry_after)), attempt))
+            elif isinstance(status, int) and 400 <= status < 500:
+                state = "rejected"
+            else:
+                state = "uncertain"
+            db.execute("UPDATE message SET state=? WHERE attempt=? AND state='sending'",
+                       (state, attempt))
+            if state in {"uncertain", "rejected"}:
+                db.execute("UPDATE campaign SET state='paused' WHERE id=?", (campaign,))
+            elif not db.execute("""SELECT 1 FROM message WHERE campaign=? AND
+                state IN ('queued','sending') LIMIT 1""", (campaign,)).fetchone():
+                db.execute("UPDATE campaign SET state='finished' WHERE id=?", (campaign,))
+            self.audit(db, campaign, "worker", "request_" + state)
+
+    def counts(self, campaign):
+        with self.tx() as db:
+            return dict(db.execute("SELECT state,count(*) FROM message WHERE campaign=? GROUP BY state",
+                                   (campaign,)).fetchall())
