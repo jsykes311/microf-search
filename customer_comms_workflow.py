@@ -8,7 +8,7 @@ from pathlib import Path
 from fastapi import HTTPException, Request
 from starlette.concurrency import run_in_threadpool
 
-from customer_comms import approved_snapshot, email_valid, review_csv, sendgrid_payload
+from customer_comms import approved_snapshot, email_valid, inspect_csv, review_csv, sendgrid_payload
 from customer_comms_queue import Queue
 from customer_comms_sendgrid import submit
 
@@ -119,6 +119,19 @@ def install_workflow(app, require_editor):
                 data["decisions"] = decisions
             return {"revision": queue.save_workspace(owner, revision, data)}
         return await run_in_threadpool(checked, save_draft)
+
+    @app.post(PREFIX + "/audience/inspect")
+    async def audience_inspect(request: Request):
+        require_editor(request)
+        body = await read_json(request, 25_000_000)
+        raw, column = body.get("csv"), body.get("preference_column")
+        if not isinstance(raw, str) or (column is not None and not isinstance(column, str)):
+            raise HTTPException(422, "Choose a CSV and a valid preference column")
+        try:
+            encoded = raw.encode()
+        except UnicodeError:
+            raise HTTPException(422, "Invalid CSV encoding") from None
+        return await run_in_threadpool(checked, inspect_csv, encoded, column)
 
     @app.post(PREFIX + "/audience")
     async def audience(request: Request):

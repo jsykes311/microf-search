@@ -76,12 +76,15 @@ def main():
                     expect(page.locator('[data-index="1"] strong')).to_have_text("Button")
                     page.locator("#csv").set_input_files({"name": "synthetic.csv", "mimeType": "text/csv",
                         "buffer": b"Email,Account,Opt,Type\na@example.test,1,N,A\nshared@example.test,2,N,A\nshared@example.test,3,Y,B\n"})
-                    for key, value in {"email":"Email","account":"Account","opt_out":"Opt","privacy_type":"Type"}.items():
-                        page.locator("#map-" + key).fill(value)
-                    page.locator("#opt-in").fill("N")
-                    page.locator("#opt-out").fill("Y")
+                    expect(page.locator("#map-email")).to_have_value("Email")
+                    for key, value in {"account":"Account","opt_out":"Opt","privacy_type":"Type"}.items():
+                        page.locator("#map-" + key).select_option(value)
+                    expect(page.locator('select[data-flag="n"]')).to_have_value("hold")
+                    expect(page.locator('select[data-flag="y"]')).to_have_value("hold")
+                    page.locator('select[data-flag="n"]').select_option("in")
+                    page.locator('select[data-flag="y"]').select_option("out")
                     page.locator("#import-audience").click()
-                    expect(page.locator("#audience-summary")).to_contain_text('"conflicted_addresses": 1')
+                    expect(page.locator("#audience-summary")).to_contain_text("1 shared addresses with conflicts")
                     page.locator("#hold-duplicates").click()
                     page.locator("#privacy-kind").select_option("A")
                     page.locator("#assign-content").click()

@@ -42,8 +42,8 @@ def review_csv(raw, mapping, *, opted_in, opted_out):
         raise ValueError("Map four distinct required columns")
     yes = {x.strip().casefold() for x in opted_out}
     no = {x.strip().casefold() for x in opted_in}
-    if not yes or not no or yes & no or "" in yes | no:
-        raise ValueError("Set explicit, disjoint opt-out and opted-in values")
+    if yes & no or "" in yes | no:
+        raise ValueError("A preference value cannot be assigned twice or be blank")
     try:
         table = csv.DictReader(io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True)
         names = table.fieldnames or []
@@ -78,6 +78,39 @@ def review_csv(raw, mapping, *, opted_in, opted_out):
         "preferences": dict(Counter(r["preference"] for r in rows)),
         "privacy_types": dict(Counter(r["privacy_type"] for r in rows)),
     }
+
+
+def inspect_csv(raw, preference_column=None):
+    """Return schema and preference counts, never the rows or email samples."""
+    if len(raw) > MAX_CSV_BYTES:
+        raise ValueError("CSV exceeds size limit")
+    try:
+        table = csv.DictReader(io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True)
+        headers = table.fieldnames or []
+        if (not 4 <= len(headers) <= 500 or len(headers) != len(set(headers))
+                or any(not h.strip() or len(h) > 250 for h in headers)):
+            raise ValueError("Use a CSV with at least four distinct, nonblank column names")
+        result = {"headers": headers}
+        if preference_column is None:
+            return result
+        if preference_column not in headers:
+            raise ValueError("Choose a preference column from this file")
+        flags, blanks, other = Counter(), 0, 0
+        for n, row in enumerate(table, 1):
+            if n > MAX_ROWS or None in row or any(v is None for v in row.values()):
+                raise ValueError("Too many CSV rows or inconsistent row width")
+            flag = row[preference_column].strip().casefold()
+            if not flag:
+                blanks += 1
+            elif len(flag) > 128 or (flag not in flags and len(flags) == 50):
+                other += 1
+            else:
+                flags[flag] += 1
+        result.update(flags=[{"value": key, "count": count} for key, count in flags.most_common()],
+                      blanks=blanks, other=other)
+        return result
+    except (UnicodeError, csv.Error):
+        raise ValueError("Invalid UTF-8 CSV") from None
 
 
 def approved_snapshot(rows, decisions, variants, sender):

@@ -37,6 +37,13 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(post("/workspace", revision=0, draft=msg).status_code, 422)
             self.assertEqual(get("/workspace").json()["draft"], msg)
             self.assertEqual(get("/workspace").json()["design"], design)
+            sample = 'Email,"Account, ID",Opt,Type\nprivate@example.test,001,N,A\nother@example.test,002,,B\n'
+            schema = post("/audience/inspect", csv=sample)
+            self.assertEqual(schema.json()["headers"], ["Email","Account, ID","Opt","Type"])
+            flags = post("/audience/inspect", csv=sample, preference_column="Opt")
+            self.assertEqual(flags.json()["flags"], [{"value":"n","count":1}])
+            self.assertEqual(flags.json()["blanks"], 1)
+            self.assertNotIn("private@example.test", flags.text)
             self.assertNotIn("draft", get("/workspace", "other@example.com").json())
             imported = post("/audience", revision=1, csv=(
                 "Email,Account,Opt,Type\na@example.com,1,N,A\nb@example.com,2,N,B\n"
