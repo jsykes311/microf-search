@@ -41,6 +41,8 @@ class WorkerLifecycleTests(unittest.TestCase):
                       "CUSTOMER_COMMS_WEBHOOK_PUBLIC_KEY": "synthetic", "SENDGRID_API_KEY": "synthetic"}
             for overrides, expected in (({}, False), ({"CUSTOMER_COMMS_LIVE_WORKER_ENABLED": "1"}, True),
                                         ({"CUSTOMER_COMMS_LIVE_WORKER_ENABLED": "1",
+                                          "CUSTOMER_COMMS_REVIEW_ONLY": "1"}, False),
+                                        ({"CUSTOMER_COMMS_LIVE_WORKER_ENABLED": "1",
                                           "RENDER_SERVICE_ID": "wrong"}, False)):
                 app = FastAPI()
                 install_customer_comms(app, lambda _: None, True)

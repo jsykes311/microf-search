@@ -55,6 +55,11 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(post(path + "/approve", **approval).status_code, 422)
             self.assertEqual(post(path + "/test", variant="A", recipient="tester@microf.com", confirm=True).status_code, 403)
             os.environ["CUSTOMER_COMMS_INTERNAL_TEST_ENABLED"] = "1"
+            os.environ["CUSTOMER_COMMS_REVIEW_ONLY"] = "1"
+            self.assertEqual(post(path + "/test", variant="A", recipient="tester@microf.com", confirm=True).status_code, 403)
+            self.assertEqual(post(path + "/approve", **approval).status_code, 403)
+            self.assertEqual(submit.await_count, 0)
+            os.environ.pop("CUSTOMER_COMMS_REVIEW_ONLY")
             self.assertEqual(post(path + "/test", variant="A", recipient="a@example.com", confirm=True).status_code, 403)
             self.assertEqual(post(path + "/test", variant="A", recipient="tester@microf.com", confirm=False).status_code, 422)
             self.assertEqual(post(path + "/test", variant="A", recipient="tester@microf.com", confirm=True).json()["state"], "accepted")

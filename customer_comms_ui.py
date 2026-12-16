@@ -54,7 +54,8 @@ def install_customer_comms(app, session_email, identity_ready):
 
     @app.on_event("startup")
     async def start_dispatch_worker():
-        if (active() and os.getenv("CUSTOMER_COMMS_LIVE_WORKER_ENABLED") == "1"
+        if (active() and os.getenv("CUSTOMER_COMMS_REVIEW_ONLY") != "1"
+                and os.getenv("CUSTOMER_COMMS_LIVE_WORKER_ENABLED") == "1"
                 and os.getenv("SENDGRID_API_KEY") and os.getenv("CUSTOMER_COMMS_WEBHOOK_PUBLIC_KEY")):
             app.state.customer_comms_worker = asyncio.create_task(dispatch_worker())
 
@@ -82,7 +83,7 @@ def install_customer_comms(app, session_email, identity_ready):
     async def delivery(request: Request):
         key = os.getenv("CUSTOMER_COMMS_WEBHOOK_PUBLIC_KEY")
         directory = os.getenv("CUSTOMER_COMMS_DATA_DIR")
-        if not active() or not key or not directory:
+        if not active() or os.getenv("CUSTOMER_COMMS_REVIEW_ONLY") == "1" or not key or not directory:
             raise HTTPException(404)
         root = Path(directory)
         if not root.is_absolute() or not root.is_dir() or root.stat().st_mode & 0o077:

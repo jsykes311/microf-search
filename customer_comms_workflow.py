@@ -46,7 +46,11 @@ async def read_json(request, limit):
 
 def storage():
     root = Path(os.getenv("CUSTOMER_COMMS_DATA_DIR", ""))
-    if not root.is_absolute() or not root.is_dir() or root.stat().st_mode & 0o077:
+    if (root == Path("/var/data/customer-comms") and not root.exists()
+            and os.path.ismount(root.parent)):
+        root.mkdir(mode=0o700, exist_ok=True)
+    if (not root.is_absolute() or not root.is_dir() or root.is_symlink()
+            or root.stat().st_mode & 0o077):
         raise HTTPException(503, "Private campaign storage unavailable")
     return Queue(root / "campaigns.sqlite")
 
@@ -157,7 +161,8 @@ def install_workflow(app, require_editor):
         key = os.getenv("SENDGRID_API_KEY", "")
         allowed = {e.strip().casefold() for e in os.getenv("CUSTOMER_COMMS_TEST_ALLOWLIST", "").split(",")}
         recipient, variant = body.get("recipient"), body.get("variant")
-        if (os.getenv("CUSTOMER_COMMS_INTERNAL_TEST_ENABLED") != "1" or not key
+        if (os.getenv("CUSTOMER_COMMS_REVIEW_ONLY") == "1"
+                or os.getenv("CUSTOMER_COMMS_INTERNAL_TEST_ENABLED") != "1" or not key
                 or not isinstance(recipient, str) or not email_valid(recipient)
                 or not recipient.casefold().endswith("@microf.com") or recipient.casefold() not in allowed):
             raise HTTPException(403, "Internal test not enabled for this mailbox")
@@ -174,6 +179,8 @@ def install_workflow(app, require_editor):
     @app.post(PREFIX + "/review/{campaign}/approve")
     async def approve(campaign: str, request: Request):
         owner = require_editor(request)
+        if os.getenv("CUSTOMER_COMMS_REVIEW_ONLY") == "1":
+            raise HTTPException(403, "Campaign approval is disabled in review mode")
         body = await read_json(request, 4096)
         await run_in_threadpool(lambda: checked(storage().approve_reviewed, campaign,
                                                 body.get("digest"), owner, body.get("confirm")))
